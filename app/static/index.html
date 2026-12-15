@@ -1,0 +1,3552 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nanvi Manufacturing AI — Engineering Intelligence. Manufacturing Precision.</title>
+  <meta name="description"
+    content="Transform complex mechanical engineering drawings into structured, traceable, and actionable manufacturing intelligence." />
+  <meta property="og:title" content="Nanvi Manufacturing AI — Engineering Intelligence. Manufacturing Precision." />
+  <meta property="og:description"
+    content="Automated engineering drawing analysis, characteristic ballooning, GD&T validation, and inspection intelligence for discrete manufacturing." />
+  <meta property="og:image" content="/static/nanvi_logo.png" />
+  <meta property="og:type" content="website" />
+  <link rel="icon" type="image/png" href="/static/nanvi_logo.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link
+    href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800&family=Spline+Sans:wght@400;500;600;700&family=Geist+Mono:wght@500;600;700&display=swap"
+    rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block"
+    rel="stylesheet">
+  <link rel="stylesheet" href="/static/app.css?v=3.0.10" />
+  <link rel="stylesheet" href="/static/website.css?v=3.0.3" />
+  <script type="importmap">{"imports":{"three":"/static/vendor/three.module.js"}}</script>
+  <script src="/static/media-config.js?v=1.2.1"></script>
+  <script src="/static/website.js?v=3.0.2" defer></script>
+</head>
+
+<body>
+  <div id="nanviTopLoader" class="nanvi-top-loader" aria-hidden="true">
+    <div class="nanvi-top-loader-bar"></div>
+  </div>
+  <script>
+    (function () {
+      const p = window.location.pathname;
+      const hasToken = !!(sessionStorage.getItem("nanvi_session_token") || localStorage.getItem("nanvi_session_token"));
+      const hasUser = !!(sessionStorage.getItem("nanvi_auth_user") || localStorage.getItem("nanvi_current_user"));
+      const hasAuth = hasToken && hasUser;
+      if (p === "/login") {
+        if (hasAuth) {
+          window.location.replace("/dashboard");
+        } else {
+          document.body.classList.add("auth-mode");
+        }
+      } else if (p === "/dashboard") {
+        if (!hasAuth) {
+          window.location.replace("/login");
+        }
+      } else {
+        document.body.classList.add("website-mode");
+      }
+    })();
+  </script>
+
+  <!-- =========================================================================
+     NANVI MANUFACTURING AI — ENTERPRISE SAAS PUBLIC WEBSITE
+     ========================================================================= -->
+  <div id="nanviWebsite" class="nanvi-enterprise-site">
+
+    <!-- 1. STICKY ARCHITECTURAL ENTERPRISE HEADER (Solid Dark #031427 per Modensis Design) -->
+    <header class="site-nav" id="siteNav">
+      <div class="site-container nav-wrapper">
+        <a href="/" class="nav-brand" data-nav-target="website">
+          <div class="nav-brand-mark">
+            <img src="/static/nanvi_logo.png" alt="Nanvi Manufacturing AI" class="nav-brand-img" />
+          </div>
+          <div class="nav-brand-meta">
+            <span class="nav-brand-badge">CAD &amp; METROLOGY</span>
+            <span class="nav-brand-ver">v2.0</span>
+          </div>
+        </a>
+
+        <nav class="nav-links" id="desktopNavLinks" aria-label="Primary navigation">
+          <a href="#hero" class="nav-link active">Home</a>
+          <a href="#introducing" class="nav-link">Platform</a>
+          <a href="#capabilities" class="nav-link">Capabilities</a>
+          <a href="#workflow" class="nav-link">9-Stage Pipeline</a>
+          <a href="#industries" class="nav-link">Industries</a>
+          <a href="#why-nanvi" class="nav-link">About</a>
+          <a href="#contact" class="nav-link" onclick="openContactModal(); return false;">Contact</a>
+        </nav>
+
+        <div class="nav-actions">
+          <button type="button" class="nav-btn-login" data-nav-target="login">
+            <span class="material-symbols-outlined" aria-hidden="true">login</span>
+            <span>Sign In</span>
+          </button>
+          <button type="button" class="btn-primary-blue nav-btn-cta" data-nav-target="platform">
+            <span class="material-symbols-outlined" aria-hidden="true">architecture</span>
+            <span>Open Workspace</span>
+          </button>
+          <button type="button" class="nav-mobile-toggle" id="mobileToggle" aria-label="Toggle navigation menu">
+            <span class="material-symbols-outlined" aria-hidden="true">menu</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Mobile Slideout Menu -->
+      <div class="mobile-menu" id="mobileMenu">
+        <a href="#hero">Home</a>
+        <a href="#introducing">Platform</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#workflow">9-Stage Pipeline</a>
+        <a href="#industries">Industries</a>
+        <a href="#why-nanvi">About</a>
+        <a href="#contact" onclick="openContactModal(); return false;">Contact</a>
+        <div style="display:flex; gap:12px; margin-top:12px;">
+          <button type="button" class="nav-btn-login" style="flex:1;" data-nav-target="login">Sign In</button>
+          <button type="button" class="btn-primary-blue" style="flex:1;" data-nav-target="platform">Open
+            Workspace</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- 2. FULL-BLEED DARK #031427 HERO + DARK CAD HUD VIEWPORT + 4-COLUMN TELEMETRY BAR -->
+    <section class="hero-section" id="hero">
+      <div class="video-bg-container">
+        <video class="video-bg-element site-bg-video" id="heroVideo" autoplay loop muted playsinline
+          poster="/static/media/hero-poster.jpg">
+          <source src="/static/media/precision-machining.mp4" type="video/mp4" />
+        </video>
+        <div class="video-bg-overlay"></div>
+        <div class="engineering-grid-pattern"></div>
+      </div>
+
+      <div class="site-container hero-split-grid">
+        <div class="hero-left-col">
+          <div class="hero-badge-wrap">
+            <div class="tech-tag tech-tag-dark">
+              <span class="status-dot"></span>
+              <span>ISO 2768 &middot; ASME Y14.5M &middot; GUIC ENGINE</span>
+            </div>
+          </div>
+
+          <h1 class="hero-headline">
+            From 2D Engineering Drawing to <span class="hero-headline-accent">Verified CAD &amp; CNC Quote.</span>
+          </h1>
+
+          <p class="hero-supporting">
+            Extract GD&amp;T callouts with instrument-grade OCR, balloon every characteristic, verify 5-axis CNC &amp;
+            CMM feasibility, reconstruct 3D STEP solids, and generate line-item GUIC cost sheets.
+          </p>
+
+          <div class="hero-cta-group">
+            <button type="button" class="btn-hero-primary" data-nav-target="platform">
+              <span class="material-symbols-outlined" aria-hidden="true">view_in_ar</span>
+              <span>Launch 9-Stage Workspace</span>
+            </button>
+            <a href="#workflow" class="btn-hero-secondary">
+              <span class="material-symbols-outlined" aria-hidden="true">account_tree</span>
+              <span>Explore 9-Stage Pipeline</span>
+            </a>
+          </div>
+
+          <!-- Quick Mechanical Module Strip -->
+          <div class="hero-module-strip">
+            <button type="button" class="hero-mod-chip" data-nav-target="platform"><span>01</span> Drawing OCR &amp;
+              Ballooning</button>
+            <button type="button" class="hero-mod-chip" data-nav-target="platform"><span>02</span> Meas &amp; Mfg
+              Feasibility</button>
+            <button type="button" class="hero-mod-chip" data-nav-target="platform"><span>03</span> 3D STEP +
+              GD&amp;T</button>
+            <button type="button" class="hero-mod-chip" data-nav-target="platform"><span>04</span> GUIC
+              Quotation</button>
+            <button type="button" class="hero-mod-chip" data-nav-target="platform"><span>05</span> EG-F-01
+              Quality</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Full-Bleed 4-Column Telemetry Bar (Modensis Spec) -->
+      <div class="hero-telemetry-band">
+        <div class="site-container hero-telemetry-bar">
+          <div class="telemetry-card">
+            <div class="telemetry-label">OCR BALLOONING ACCURACY</div>
+            <div class="telemetry-stat">99.4%</div>
+            <div class="telemetry-val">Coordinate-exact leader &amp; GD&amp;T frame extraction</div>
+          </div>
+
+          <div class="telemetry-card">
+            <div class="telemetry-label">DETERMINISTIC PIPELINE</div>
+            <div class="telemetry-stat">09 Stages</div>
+            <div class="telemetry-val">Blueprint to 3D STEP, TFC, GUIC &amp; EG-F-01</div>
+          </div>
+
+          <div class="telemetry-card">
+            <div class="telemetry-label">SUPPORTED STANDARDS</div>
+            <div class="telemetry-stat telemetry-stat-cyan">ISO &middot; ASME</div>
+            <div class="telemetry-val">ASME Y14.5M, ISO 1101 &amp; DIN ISO 2768-mK</div>
+          </div>
+
+          <div class="telemetry-card">
+            <div class="telemetry-label">COSTING PRECISION</div>
+            <div class="telemetry-stat telemetry-stat-emerald">&#8377; GUIC</div>
+            <div class="telemetry-val">Formula-verified Excel (.xlsx) &amp; PDF quotations</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. SECTION 2: LIGHT BLUEPRINT SURFACE (#F8F9FF) — SYSTEM ARCHITECTURE & LIVE METROLOGY GATE -->
+    <section class="site-section surface-light" id="introducing">
+      <div class="site-container">
+        <div class="split-grid-2">
+          <div>
+            <div class="tech-tag">
+              <span class="status-dot"></span>
+              <span>SYSTEM ARCHITECTURE</span>
+            </div>
+            <h2 class="section-title">
+              Where Engineering Drawings<br />
+              <span class="accent">Become Intelligence.</span>
+            </h2>
+            <p class="section-desc">
+              Nanvi Manufacturing AI transforms mechanical engineering drawings into structured, verified engineering
+              data. By translating complex 2D technical drawings into unambiguous digital characteristics, the platform
+              powers measurement planning, manufacturing feasibility, 3D reconstruction, and GUIC quotation workflows.
+            </p>
+
+            <div class="pillar-list">
+              <div class="pillar-item">
+                <span class="pillar-num">01</span>
+                <div class="pillar-content">
+                  <h4>Drawing-to-Data Transformation</h4>
+                  <p>Ingests raster blueprints, scanned PDFs, and native vector drawings. Extracts title blocks,
+                    orthographic views, dimensions, bilateral tolerances, and GD&amp;T frames with coordinate-exact
+                    traceability.</p>
+                </div>
+              </div>
+
+              <div class="pillar-item">
+                <span class="pillar-num">02</span>
+                <div class="pillar-content">
+                  <h4>Calibrated Tight-Tolerance Review Queues</h4>
+                  <p>Flags sub-20 &micro;m GD&amp;T callouts in Calibration Amber while auto-clearing standard ISO 2768
+                    features so engineers verify CMM probe reach without spreadsheet drift.</p>
+                </div>
+              </div>
+
+              <div class="pillar-item">
+                <span class="pillar-num">03</span>
+                <div class="pillar-content">
+                  <h4>Integrated 3D CAD, GUIC Costing &amp; EG-F-01</h4>
+                  <p>Builds deterministic STEP/STL solids from verified characteristics and compiles audit-ready GUIC
+                    quotations and EG-F-01 quality reports in one continuous workspace.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Dark CAD HUD Bezel + Live Metrology Gate Card -->
+          <div class="intro-visual-stack">
+            <div class="tech-bezel-frame">
+              <div class="bezel-header">
+                <div class="bezel-live-left">
+                  <span class="hud-live-dot" aria-hidden="true"></span>
+                  <span>ANALYSIS_VIEWPORT // LIVE_FEED</span>
+                </div>
+                <span class="bezel-status-tag">OCR_READY</span>
+              </div>
+              <div class="bezel-media-wrap">
+                <video class="bezel-video site-bg-video" id="introVideo" autoplay loop muted playsinline
+                  poster="/static/media/engineering-poster.jpg">
+                  <source src="/static/media/engineering-drawing.mp4" type="video/mp4" />
+                </video>
+                <div class="bezel-scanner-overlay"></div>
+                <div class="bezel-hud-badge">
+                  <span class="material-symbols-outlined" aria-hidden="true">verified</span>
+                  <span>TRACEABLE CHARACTERISTIC MAPPING ACTIVE</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="metrology-gate-card">
+              <div class="metrology-gate-head">
+                <span class="mono-tag">METROLOGY GATE // LIVE TRIAGE</span>
+                <span class="gate-pill-ok">12 FEASIBLE &middot; 2 REVIEW</span>
+              </div>
+              <div class="metrology-gate-rows">
+                <div class="metrology-gate-row">
+                  <div class="mg-left">
+                    <span class="mg-bal">#01</span>
+                    <div>
+                      <div class="mg-title">Main Bearing Bore &Oslash;24.000 H7</div>
+                      <div class="mg-sub">+0.021 / -0.000 mm &middot; Zeiss Contura CMM</div>
+                    </div>
+                  </div>
+                  <span class="gate-pill-warn">REVIEW</span>
+                </div>
+                <div class="metrology-gate-row">
+                  <div class="mg-left">
+                    <span class="mg-bal">#02</span>
+                    <div>
+                      <div class="mg-title">Flange Bolt Circle &Oslash;68.000</div>
+                      <div class="mg-sub">&plusmn;0.100 mm &middot; Digital Vernier / CMM</div>
+                    </div>
+                  </div>
+                  <span class="gate-pill-ok">FEASIBLE</span>
+                </div>
+                <div class="metrology-gate-row">
+                  <div class="mg-left">
+                    <span class="mg-bal">#03</span>
+                    <div>
+                      <div class="mg-title">Datum A Mounting Face Flatness</div>
+                      <div class="mg-sub">0.015 mm | A &middot; Surface Plate + Dial</div>
+                    </div>
+                  </div>
+                  <span class="gate-pill-ok">FEASIBLE</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. SECTION 3: RECESSED SURFACE (#EFF4FF) — CORE CAPABILITIES (6 ARCHITECTURAL CARDS) -->
+    <section class="site-section surface-recessed" id="capabilities">
+      <div class="site-container">
+        <div class="section-header">
+          <div class="tech-tag">
+            <span class="status-dot"></span>
+            <span>CORE ENGINE CAPABILITIES</span>
+          </div>
+          <h2 class="section-title">Engineered for <span class="accent">Manufacturing Operations</span></h2>
+          <p class="section-desc">
+            Six integrated engineering modules providing automated characteristic extraction, GD&amp;T interpretation,
+            3D reconstruction, and production quotation automation.
+          </p>
+        </div>
+
+        <div class="capabilities-grid">
+          <div class="glass-card cap-card">
+            <div class="cap-card-top">
+              <div class="cap-icon-box"><span class="material-symbols-outlined" aria-hidden="true">architecture</span>
+              </div>
+              <span class="cap-stage-pill">STAGES 01–02</span>
+            </div>
+            <h3 class="cap-title">Engineering Drawing Intelligence</h3>
+            <p class="cap-desc">
+              Deep analysis of mechanical engineering drawings. Automatically parses linear and angular dimensions,
+              bilateral tolerances, datum references, and surface roughness symbols across orthographic views.
+            </p>
+            <ul class="cap-checklist">
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Mechanical drawing &amp; title
+                block parsing</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Dimension &amp; tolerance
+                interpretation</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Symbol &amp; GD&amp;T
+                annotation understanding</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Immutable original
+                specification lock</li>
+            </ul>
+          </div>
+
+          <div class="glass-card cap-card">
+            <div class="cap-card-top">
+              <div class="cap-icon-box"><span class="material-symbols-outlined" aria-hidden="true">ads_click</span>
+              </div>
+              <span class="cap-stage-pill">STAGE 02</span>
+            </div>
+            <h3 class="cap-title">Intelligent Ballooning</h3>
+            <p class="cap-desc">
+              Automatic characteristic identification and sequential balloon generation. Distinguishes inspectable
+              dimensions from reference callouts with collision avoidance and interactive box editing.
+            </p>
+            <ul class="cap-checklist">
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Automatic &amp; existing
+                balloon detection</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Key, SC &amp; CC
+                characteristic tags</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Shop-floor uncluttered print
+                sheets</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Active YOLO human feedback
+                loop</li>
+            </ul>
+          </div>
+
+          <div class="glass-card cap-card">
+            <div class="cap-card-top">
+              <div class="cap-icon-box"><span class="material-symbols-outlined" aria-hidden="true">straighten</span>
+              </div>
+              <span class="cap-stage-pill">STAGES 02–05</span>
+            </div>
+            <h3 class="cap-title">Measurement &amp; GD&amp;T Feasibility</h3>
+            <p class="cap-desc">
+              Evaluates measurement feasibility against the 10:1 metrology rule. Maps every H7 bore, thread, and datum
+              frame to CMM, air plug, comparator, or micrometer capability.
+            </p>
+            <ul class="cap-checklist">
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> 6-DOF datum reference frame
+                checks</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Tolerance band &amp; gauge
+                selection</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> CMM stylus &amp; probe
+                accessibility</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Persistent engineer comments
+                &amp; sign-off</li>
+            </ul>
+          </div>
+
+          <div class="glass-card cap-card">
+            <div class="cap-card-top">
+              <div class="cap-icon-box"><span class="material-symbols-outlined" aria-hidden="true">view_in_ar</span>
+              </div>
+              <span class="cap-stage-pill">STAGES 03–04</span>
+            </div>
+            <h3 class="cap-title">3D CAD &amp; Manufacturing DFM</h3>
+            <p class="cap-desc">
+              Reconstructs solid 3D STEP &amp; STL models directly from the verified characteristics table while
+              evaluating CNC turning, 5-axis milling, and grinding process limits.
+            </p>
+            <ul class="cap-checklist">
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Turned vs. prismatic part
+                classification</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Nominal / Min / Max / Mean 3D
+                solid build</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Interactive 3D PMI &amp;
+                section cut plane</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> 2D orthographic reprojection
+                verification</li>
+            </ul>
+          </div>
+
+          <div class="glass-card cap-card">
+            <div class="cap-card-top">
+              <div class="cap-icon-box"><span class="material-symbols-outlined" aria-hidden="true">request_quote</span>
+              </div>
+              <span class="cap-stage-pill">STAGES 06–07</span>
+            </div>
+            <h3 class="cap-title">TFC &amp; GUIC Cost Quotation</h3>
+            <p class="cap-desc">
+              Rolls up Technical Feasibility Commitment (TFC) gates and calculates raw billet weight, scrap recovery,
+              CNC cycle rates, transport, packing, and overheads in INR.
+            </p>
+            <ul class="cap-checklist">
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Cross-functional TFC
+                commitment gate</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Live split-screen GUIC
+                worksheet preview</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Reusable material &amp;
+                machine MHR masters</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Formula-driven Excel &amp; PDF
+                exports</li>
+            </ul>
+          </div>
+
+          <div class="glass-card cap-card">
+            <div class="cap-card-top">
+              <div class="cap-icon-box"><span class="material-symbols-outlined" aria-hidden="true">fact_check</span>
+              </div>
+              <span class="cap-stage-pill">STAGES 08–09</span>
+            </div>
+            <h3 class="cap-title">EG-F-01 Quality &amp; Work Standard</h3>
+            <p class="cap-desc">
+              Generates standardized EG-F-01 feasibility reports, shop-floor inspection control plans, and AS9102 / Bill
+              of Characteristics deliverables with digital sign-offs.
+            </p>
+            <ul class="cap-checklist">
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Complete 22-column EG-F-01
+                matrix</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Inspection statistics &amp;
+                gauge analytics</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> Shop-floor control plan &amp;
+                reaction rules</li>
+              <li><span class="material-symbols-outlined" aria-hidden="true">check</span> 13-Agent LangGraph engineering
+                assistant</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5. SECTION 4: LIGHT SURFACE (#F8F9FF) — DETERMINISTIC PIPELINE -->
+    <section class="site-section workflow-section surface-light" id="workflow">
+      <div class="video-bg-container" style="opacity:0.06;">
+        <video class="video-bg-element site-bg-video" id="workflowVideo" autoplay loop muted playsinline
+          poster="/static/media/hero-poster.jpg">
+          <source src="/static/media/manufacturing-process.mp4" type="video/mp4" />
+        </video>
+      </div>
+
+      <div class="site-container">
+        <div class="section-header">
+          <div class="tech-tag">
+            <span class="status-dot"></span>
+            <span>END-TO-END WORKFLOW</span>
+          </div>
+          <h2 class="section-title">Nine Deterministic Stages from <span class="accent">Blueprint to Dispatch</span>
+          </h2>
+          <p class="section-desc">
+            A structured, traceable engineering workflow converting raw mechanical drawings into verified CAD solids,
+            GUIC quotes, and quality sign-offs.
+          </p>
+        </div>
+
+        <div class="workflow-steps-grid">
+          <div class="wf-step-card">
+            <div class="wf-card-head">
+              <span class="material-symbols-outlined wf-icon" aria-hidden="true">upload_file</span>
+              <span class="wf-step-badge">STAGES 01–02</span>
+            </div>
+            <h3 class="wf-step-title">Ingest, OCR &amp; Balloon</h3>
+            <p class="wf-step-text">Ingests PDF, DXF, TIFF, or PNG sheets. Extracts title blocks, views, and tolerances
+              with automated collision-free balloon numbering.</p>
+          </div>
+
+          <div class="wf-step-card">
+            <div class="wf-card-head">
+              <span class="material-symbols-outlined wf-icon" aria-hidden="true">straighten</span>
+              <span class="wf-step-badge">STAGE 02</span>
+            </div>
+            <h3 class="wf-step-title">Measurement Feasibility</h3>
+            <p class="wf-step-text">Evaluates every tolerance span against the 10:1 gauge resolution rule and assigns
+              CMM, air plug, micrometer, or optical instruments.</p>
+          </div>
+
+          <div class="wf-step-card">
+            <div class="wf-card-head">
+              <span class="material-symbols-outlined wf-icon" aria-hidden="true">precision_manufacturing</span>
+              <span class="wf-step-badge">STAGES 03–04</span>
+            </div>
+            <h3 class="wf-step-title">Mfg DFM &amp; 3D CAD Solid</h3>
+            <p class="wf-step-text">Verifies CNC process achievability and reconstructs solid STEP/STL 3D geometry
+              directly from the verified characteristics table.</p>
+          </div>
+
+          <div class="wf-step-card">
+            <div class="wf-card-head">
+              <span class="material-symbols-outlined wf-icon" aria-hidden="true">verified</span>
+              <span class="wf-step-badge">STAGES 05–06</span>
+            </div>
+            <h3 class="wf-step-title">GD&amp;T &amp; TFC Commitment</h3>
+            <p class="wf-step-text">Checks 6-DOF datum reference frames, geometric tolerances, and cross-functional
+              Technical Feasibility Commitment (TFC) gates.</p>
+          </div>
+
+          <div class="wf-step-card">
+            <div class="wf-card-head">
+              <span class="material-symbols-outlined wf-icon" aria-hidden="true">request_quote</span>
+              <span class="wf-step-badge">STAGE 07</span>
+            </div>
+            <h3 class="wf-step-title">GUIC Cost Quotation</h3>
+            <p class="wf-step-text">Computes raw material billet mass, scrap credit, machine-hour cycle costs,
+              logistics, returnable bins, and overheads in real time.</p>
+          </div>
+
+          <div class="wf-step-card">
+            <div class="wf-card-head">
+              <span class="material-symbols-outlined wf-icon" aria-hidden="true">fact_check</span>
+              <span class="wf-step-badge">STAGES 08–09</span>
+            </div>
+            <h3 class="wf-step-title">EG-F-01 &amp; Work Standard</h3>
+            <p class="wf-step-text">Exports audit-ready EG-F-01 feasibility matrices, shop-floor inspection control
+              plans, and Excel/PDF inspection packets.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. SECTION 5: RECESSED SURFACE (#EFF4FF) — TARGET INDUSTRIES -->
+    <section class="site-section surface-recessed" id="industries">
+      <div class="site-container">
+        <div class="section-header">
+          <div class="tech-tag">
+            <span class="status-dot"></span>
+            <span>INDUSTRIAL APPLICATION</span>
+          </div>
+          <h2 class="section-title">Built for <span class="accent">Precision Sectors</span></h2>
+          <p class="section-desc">
+            Engineered for discrete manufacturers, quality inspection bureaus, and CNC machine shops handling complex
+            geometric prints.
+          </p>
+        </div>
+
+        <div class="industries-grid">
+          <div class="glass-card industry-card">
+            <div class="industry-tag">// AUTOMOTIVE</div>
+            <h3>Automotive Manufacturing</h3>
+            <p>Powertrain shafts, alternator pulleys, transmission sleeves, precision bushings, and steering components
+              under ISO 2768 &amp; IATF 16949.</p>
+            <ul class="industry-features">
+              <li>High-volume turned &amp; ground components</li>
+              <li>GUIC cost sheets &amp; EG-F-01 feasibility sign-off</li>
+            </ul>
+          </div>
+
+          <div class="glass-card industry-card">
+            <div class="industry-tag">// PRECISION TOOLING</div>
+            <h3>Precision Engineering</h3>
+            <p>Micro-machining, precision tool &amp; die, custom mechanical fixtures, and tight-tolerance H7/g6
+              assemblies.</p>
+            <ul class="industry-features">
+              <li>Sub-20 micron tolerance review queues</li>
+              <li>Geometric datum dependency verification</li>
+            </ul>
+          </div>
+
+          <div class="glass-card industry-card">
+            <div class="industry-tag">// HEAVY EQUIPMENT</div>
+            <h3>Industrial Machinery</h3>
+            <p>Multi-axis milled pump housings, hydraulic manifolds, flanged bearing housings, and planetary gear
+              carriers.</p>
+            <ul class="industry-features">
+              <li>Multi-view orthographic CAD reconstruction</li>
+              <li>Vector &amp; raster blueprint OCR extraction</li>
+            </ul>
+          </div>
+
+          <div class="glass-card industry-card">
+            <div class="industry-tag">// AEROSPACE &amp; DEFENSE</div>
+            <h3>Aerospace Manufacturing</h3>
+            <p>Flight-critical structural brackets, engine casings, and precision fasteners requiring complete AS9102
+              traceability.</p>
+            <ul class="industry-features">
+              <li>Coordinate-linked characteristic balloons</li>
+              <li>Immutable original specification audit trails</li>
+            </ul>
+          </div>
+
+          <div class="glass-card industry-card">
+            <div class="industry-tag">// SUBCONTRACT SHOPS</div>
+            <h3>Component Manufacturing</h3>
+            <p>Job shops and subcontract CNC machine shops requiring fast, reliable RFQ costing and manufacturing
+              feasibility review.</p>
+            <ul class="industry-features">
+              <li>Technical Feasibility Commitment (TFC)</li>
+              <li>Instant raw billet &amp; cycle-time quotation</li>
+            </ul>
+          </div>
+
+          <div class="glass-card industry-card">
+            <div class="industry-tag">// QUALITY &amp; METROLOGY</div>
+            <h3>Quality Inspection Services</h3>
+            <p>Independent CMM testing laboratories, metrology service bureaus, and first-article inspection teams.</p>
+            <ul class="industry-features">
+              <li>Shop-floor uncluttered balloon print sheets</li>
+              <li>Standardized Excel &amp; PDF inspection outputs</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. SECTION 6: LIGHT SURFACE (#F8F9FF) — WHY NANVI -->
+    <section class="site-section surface-light" id="why-nanvi">
+      <div class="site-container">
+        <div class="section-header">
+          <div class="tech-tag">
+            <span class="status-dot"></span>
+            <span>ARCHITECTURAL ADVANTAGE</span>
+          </div>
+          <h2 class="section-title">Why Engineering Teams <span class="accent">Choose Nanvi</span></h2>
+          <p class="section-desc">
+            Built from the ground up for mechanical engineering rigour—combining deterministic CAD geometry with
+            calibrated AI agents.
+          </p>
+        </div>
+
+        <div class="why-grid">
+          <div class="glass-card why-card">
+            <h3>Drawing-Centric Intelligence</h3>
+            <p>Directly interprets native engineering syntax, ISO/ASME GD&amp;T standards, and orthographic view
+              relationships without superficial approximations.</p>
+          </div>
+
+          <div class="glass-card why-card">
+            <h3>Immutable Specification Lock</h3>
+            <p>Original drawing text and tolerances remain locked and traceable to exact sheet bounding-box coordinates
+              even when engineers test 3D build scenarios.</p>
+          </div>
+
+          <div class="glass-card why-card">
+            <h3>Zero Spreadsheet Drift</h3>
+            <p>Eliminates manual transcription into inspection and costing sheets. Exports formula-live GUIC .xlsx,
+              EG-F-01 reports, and STEP solids directly.</p>
+          </div>
+
+          <div class="glass-card why-card">
+            <h3>9-Stage Unified Workspace</h3>
+            <p>Unifies drawing OCR, ballooning, metrology, manufacturing DFM, 3D CAD, GD&amp;T, TFC, GUIC quotation, and
+              quality control in one interface.</p>
+          </div>
+
+          <div class="glass-card why-card">
+            <h3>Human-in-the-Loop Verification</h3>
+            <p>Calibrated review flags highlight tight tolerances, missing datums, and split callouts for engineer
+              approval before release to the shop floor.</p>
+          </div>
+
+          <div class="glass-card why-card">
+            <h3>13-Agent Engineering Orchestrator</h3>
+            <p>Specialist LangGraph agents collaborate across material, process, DFM, risk, and quotation domains with
+              transparent wave execution evidence.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9. SECTION 8: DARK #031427 ENTERPRISE CALL TO ACTION -->
+    <section class="cta-section" id="cta">
+      <div class="cta-video-container">
+        <video class="cta-video-element site-bg-video" id="ctaVideo" autoplay loop muted playsinline
+          poster="/static/media/closing-poster.jpg">
+          <source src="/static/media/closing-industrial.mp4" type="video/mp4" />
+        </video>
+        <div class="cta-overlay"></div>
+      </div>
+
+      <div class="site-container cta-content">
+        <div class="tech-tag tech-tag-dark">
+          <span class="status-dot"></span>
+          <span>DEPLOY ENTERPRISE INTELLIGENCE</span>
+        </div>
+
+        <h2 class="cta-title">
+          Bring Instrument-Grade Precision to<br />
+          <span class="hero-headline-accent">Every Engineering Drawing.</span>
+        </h2>
+
+        <p class="cta-sub">
+          Launch the 9-stage CAD, Metrology &amp; GUIC Quotation workspace or schedule a technical walkthrough with our
+          engineering team.
+        </p>
+
+        <div class="cta-btn-group">
+          <button type="button" class="btn-hero-primary" data-nav-target="platform">
+            <span class="material-symbols-outlined" aria-hidden="true">view_in_ar</span>
+            <span>Access Nanvi Workspace</span>
+          </button>
+          <button type="button" class="btn-hero-secondary" onclick="openContactModal();">
+            <span class="material-symbols-outlined" aria-hidden="true">mail</span>
+            <span>Schedule Technical Demo</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 10. DARK #031427 ENTERPRISE FOOTER -->
+    <footer class="site-footer">
+      <div class="site-container">
+        <div class="footer-top-grid">
+          <div class="footer-brand-col">
+            <div class="footer-logo-box">
+              <img src="/static/nanvi_logo.png" alt="Nanvi Manufacturing AI" class="footer-logo" />
+            </div>
+            <p class="footer-tagline">
+              Architectural CAD, Metrology Feasibility &amp; GUIC Quotation Platform for discrete precision
+              manufacturing.
+            </p>
+            <div class="footer-trust-pills">
+              <span class="footer-pill">ASME Y14.5 / ISO 1101</span>
+              <span class="footer-pill">EG-F-01 &amp; AS9102</span>
+              <span class="footer-pill">GUIC Costing</span>
+            </div>
+          </div>
+
+          <div class="footer-nav-col">
+            <h4>Platform</h4>
+            <ul class="footer-links">
+              <li><a href="#introducing">Architecture</a></li>
+              <li><a href="#capabilities">Core Capabilities</a></li>
+              <li><a href="#workflow">9-Stage Pipeline</a></li>
+              <li><a href="#industries">Target Sectors</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-nav-col">
+            <h4>Applications</h4>
+            <ul class="footer-links">
+              <li><a href="#industries">Automotive Precision</a></li>
+              <li><a href="#industries">Aerospace &amp; Defense</a></li>
+              <li><a href="#industries">CNC Component Shops</a></li>
+              <li><a href="#industries">Quality &amp; CMM Labs</a></li>
+            </ul>
+          </div>
+
+          <div class="footer-nav-col">
+            <h4>Workspace &amp; Legal</h4>
+            <ul class="footer-links">
+              <li><a href="/login" data-nav-target="login">Sign In</a></li>
+              <li><a href="/dashboard" data-nav-target="platform">Launch 9-Stage Workspace</a></li>
+              <li><a href="#contact" onclick="openContactModal(); return false;">Contact Solutions</a></li>
+              <li><a href="#privacy" onclick="openPolicyModal(); return false;">Privacy Policy</a></li>
+              <li><a href="#terms" onclick="openTermsModal(); return false;">Terms of Service</a></li>
+            </ul>
+          </div>
+        </div>
+
+        <div class="footer-bottom-bar">
+          <div>&copy; 2026 Nanvi Manufacturing AI. All rights reserved.</div>
+          <div class="footer-mono-note">ISO 2768 &middot; ASME Y14.5M &middot; STEP / STL / GUIC / EG-F-01</div>
+        </div>
+      </div>
+    </footer>
+
+    <!-- 11. ENTERPRISE CONTACT MODAL -->
+    <div class="site-modal-overlay" id="contactModal">
+      <div class="site-modal-card">
+        <button type="button" class="modal-close-btn" onclick="closeContactModal();"
+          aria-label="Close modal">&times;</button>
+        <div class="tech-tag" style="margin-bottom:12px;">
+          <span class="status-dot"></span>
+          <span>ENTERPRISE INQUIRY</span>
+        </div>
+        <h3 style="font-size:24px; font-weight:800; color:#0F172A; margin:0 0 8px 0;">Contact Technical Solutions</h3>
+        <p style="font-size:14px; color:var(--site-steel); margin:0 0 24px 0;">
+          Connect with our engineering solutions team to discuss platform deployment, API integrations, or custom
+          drawing workloads.
+        </p>
+
+        <form id="enterpriseContactForm" autocomplete="off">
+          <div class="contact-field-group">
+            <label class="contact-label" for="contactFullName">Full Name *</label>
+            <input type="text" id="contactFullName" class="contact-input" placeholder="e.g. Sarah Jenkins" required />
+          </div>
+          <div class="contact-field-group">
+            <label class="contact-label" for="contactWorkEmail">Corporate Email *</label>
+            <input type="email" id="contactWorkEmail" class="contact-input" placeholder="e.g. s.jenkins@company.com"
+              required />
+          </div>
+          <div class="contact-field-group">
+            <label class="contact-label" for="contactCompany">Company / Organization *</label>
+            <input type="text" id="contactCompany" class="contact-input" placeholder="e.g. Apex Precision Machining"
+              required />
+          </div>
+          <div class="contact-field-group">
+            <label class="contact-label" for="contactRole">Engineering Role / Title</label>
+            <input type="text" id="contactRole" class="contact-input"
+              placeholder="e.g. Quality Director / Lead Manufacturing Engineer" />
+          </div>
+          <div class="contact-field-group">
+            <label class="contact-label" for="contactMessage">Project Requirements / Drawing Formats</label>
+            <textarea id="contactMessage" class="contact-textarea" rows="3"
+              placeholder="Tell us about your part types, drawing formats (PDF, TIFF, DXF), and inspection requirements..."></textarea>
+          </div>
+          <button type="submit" class="btn-primary-blue" style="width:100%; padding:14px; margin-top:8px;">
+            Send Engineering Inquiry
+          </button>
+        </form>
+      </div>
+    </div>
+
+    <!-- 12. PRIVACY POLICY MODAL -->
+    <div class="site-modal-overlay" id="policyModal">
+      <div class="site-modal-card">
+        <button type="button" class="modal-close-btn" onclick="closePolicyModal();"
+          aria-label="Close modal">&times;</button>
+        <h3 style="font-size:22px; font-weight:800; color:#0F172A; margin:0 0 12px 0;">Privacy &amp; Data Security</h3>
+        <div
+          style="font-size:14px; color:var(--site-steel); line-height:1.6; max-height:360px; overflow-y:auto; padding-right:8px;">
+          <p><b>Data Ownership:</b> All uploaded engineering drawings, CAD models, extracted dimension data, and
+            generated inspection reports remain the exclusive intellectual property of the customer.</p>
+          <p><b>Confidentiality:</b> Nanvi Manufacturing AI employs strict tenant isolation and AES-256 encryption for
+            data at rest and in transit. Customer technical drawings are never used for public model training without
+            explicit written agreement.</p>
+          <p><b>On-Premises Deployment:</b> For high-security aerospace and defense environments, Nanvi Manufacturing AI
+            supports completely air-gapped on-premises or private VPC deployments.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 13. TERMS OF SERVICE MODAL -->
+    <div class="site-modal-overlay" id="termsModal">
+      <div class="site-modal-card">
+        <button type="button" class="modal-close-btn" onclick="closeTermsModal();"
+          aria-label="Close modal">&times;</button>
+        <h3 style="font-size:22px; font-weight:800; color:#0F172A; margin:0 0 12px 0;">Terms &amp; Technical Conditions
+        </h3>
+        <div
+          style="font-size:14px; color:var(--site-steel); line-height:1.6; max-height:360px; overflow-y:auto; padding-right:8px;">
+          <p><b>Engineering Verification:</b> While Nanvi Manufacturing AI utilizes deterministic algorithms and
+            calibrated neural networks for drawing feature detection, all inspection sheets and machining
+            recommendations must be reviewed and verified by a qualified manufacturing or quality engineer prior to
+            shop-floor production.</p>
+          <p><b>Standard Alignment:</b> Automated tolerance resolution conforms to published ISO 2768, ASME Y14.5, and
+            DIN engineering standards. Customer-specific drawing notes or title block overrides take precedence in all
+            review queues.</p>
+        </div>
+      </div>
+    </div>
+
+  </div>
+  <!-- END NANVI ENTERPRISE PUBLIC WEBSITE -->
+
+  <!-- 1. FULLSCREEN AUTHENTICATION GATEWAY (ENTERPRISE SPLIT-SCREEN LAYOUT) -->
+  <div id="authGateway" class="auth-gateway" role="dialog" aria-modal="true"
+    aria-label="Nanvi Manufacturing AI Authentication Desk">
+    <div class="auth-split-container">
+
+      <!-- LEFT COLUMN – INDUSTRIAL VIDEO SECTION (55%) -->
+      <div class="auth-media-pane" aria-label="Nanvi Industrial Manufacturing Showcase">
+        <video id="authIndustrialVideo" class="auth-loop-video" autoplay loop muted playsinline preload="auto">
+          <source src="/static/media/nanvi-brand-intro.mp4" type="video/mp4" />
+        </video>
+        <div class="auth-video-scrim"></div>
+
+        <!-- Content Overlay -->
+        <div class="auth-video-overlay-content">
+          <!-- Brand Header -->
+          <div class="auth-brand-badge-wrap">
+            <div class="auth-brand-badge">
+              <span class="auth-pulse-dot" aria-hidden="true"></span>
+              <span class="auth-brand-title">NANVI MANUFACTURING AI</span>
+            </div>
+          </div>
+
+          <!-- Lower Editorial Messaging (keeps center-top industrial video dominant) -->
+          <div class="auth-video-lower-stack">
+            <div class="auth-hero-messaging">
+              <h1 class="auth-video-headline">
+                Engineering Intelligence.<br />
+                <span class="auth-headline-accent">Manufacturing Precision.</span>
+              </h1>
+              <p class="auth-video-subtext">
+                Transforming mechanical engineering drawings into structured, traceable and actionable manufacturing
+                intelligence.
+              </p>
+
+              <!-- Subtle Capability Labels -->
+              <div class="auth-capability-tags" aria-label="Core Capabilities">
+                <span class="auth-cap-pill">Engineering Drawing Intelligence</span>
+                <span class="auth-cap-pill">Intelligent Ballooning</span>
+                <span class="auth-cap-pill">Measurement Feasibility</span>
+                <span class="auth-cap-pill">Manufacturing Feasibility</span>
+                <span class="auth-cap-pill">Inspection Intelligence</span>
+              </div>
+            </div>
+
+            <!-- Left Video Footer -->
+            <div class="auth-video-footer">
+              <div class="auth-video-foot-brand">
+                <span>&copy; 2026 Nanvi Manufacturing AI</span>
+                <span class="auth-foot-separator" aria-hidden="true">&bull;</span>
+                <span class="auth-foot-tagline">Autonomous Metrology &amp; 3D CAD Reconstruction</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN – LOGIN FORM SECTION (45%) -->
+      <div class="auth-form-pane">
+        <div class="auth-pane-top">
+          <a href="/" data-nav-target="website" class="auth-back-link" aria-label="Return to Nanvi Public Website">
+            <svg class="auth-back-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2" aria-hidden="true">
+              <line x1="19" y1="12" x2="5" y2="12"></line>
+              <polyline points="12 19 5 12 12 5"></polyline>
+            </svg>
+            <span>Back to Website</span>
+          </a>
+          <span class="auth-env-pill">Enterprise Workspace</span>
+        </div>
+
+        <div class="auth-form-container">
+          <!-- Brand Logo Lockup -->
+          <div class="auth-header-lockup">
+            <img src="/static/nanvi_logo.png" alt="Nanvi Manufacturing AI Logo" class="auth-brand-mark" />
+          </div>
+
+          <!-- Heading & Description -->
+          <div class="auth-intro-block">
+            <h2 class="auth-welcome-heading" id="authMainTitle">Welcome Back</h2>
+            <p class="auth-welcome-desc" id="authMainDesc">Sign in to access your Nanvi Manufacturing AI workspace.</p>
+          </div>
+
+          <!-- Feedback Alert Box -->
+          <div id="authAlert" class="auth-alert-banner" style="display:none;" role="alert">
+            <svg class="auth-alert-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="2" aria-hidden="true">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+            <span id="authAlertText" class="auth-alert-msg"></span>
+          </div>
+
+          <!-- 1. SIGN IN CARD -->
+          <div class="auth-card-modern" id="gatewaySignInCard">
+            <form id="gatewaySignInForm" autocomplete="on">
+
+              <!-- Step 1: Custom Styled Role / Tier Selector -->
+              <div class="auth-field-group">
+                <label id="gatewayRoleLbl" class="auth-input-label">Select Role / Tier</label>
+                <div class="role-dd" id="gatewayRoleDd">
+                  <input type="hidden" id="gatewayLoginRole" name="selected_role" value="" />
+                  <button type="button" class="role-dd-trigger" id="gatewayRoleTrigger" aria-haspopup="listbox"
+                    aria-expanded="false" aria-labelledby="gatewayRoleLbl">
+                    <span class="role-dd-badge-ico is-empty" id="gatewayRoleTriggerIco" aria-hidden="true">
+                      <span class="material-symbols-outlined">shield_person</span>
+                    </span>
+                    <span class="role-dd-trigger-text">
+                      <span class="role-dd-trigger-title is-placeholder" id="gatewayRoleTriggerTitle">Choose your Role / Tier</span>
+                      <span class="role-dd-trigger-sub" id="gatewayRoleTriggerSub">Required before entering User ID &amp; Password</span>
+                    </span>
+                    <span class="role-dd-pill" id="gatewayRoleTriggerPill" hidden></span>
+                    <svg class="role-dd-chev" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                      stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                      <polyline points="6 9 12 15 18 9"></polyline>
+                    </svg>
+                  </button>
+
+                  <div class="role-dd-menu" id="gatewayRoleMenu" role="listbox" tabindex="-1" hidden>
+                    <button type="button" class="role-dd-opt" role="option" data-role-val="Admin" data-tier="admin"
+                      data-title="Admin — Full Access" data-sub="All Steps 1–9 + AI Assistant + Admin Panel" data-pill="ADMIN">
+                      <span class="role-dd-badge-ico tier-admin"><span class="material-symbols-outlined" aria-hidden="true">admin_panel_settings</span></span>
+                      <span class="role-dd-opt-body">
+                        <span class="role-dd-opt-top"><strong>Admin</strong><span class="role-dd-mini tier-admin">FULL + ADMIN</span></span>
+                        <span class="role-dd-opt-desc">All Steps 1&ndash;9, AI Assistant &amp; User Admin Panel</span>
+                      </span>
+                      <span class="role-dd-check material-symbols-outlined" aria-hidden="true">check_circle</span>
+                    </button>
+
+                    <button type="button" class="role-dd-opt" role="option" data-role-val="Tier 4" data-tier="t4"
+                      data-title="Tier 4 — Senior Engineer & Quotation" data-sub="Steps 1–9 (incl. Quotation) + AI Assistant" data-pill="TIER 4">
+                      <span class="role-dd-badge-ico tier-t4"><span class="material-symbols-outlined" aria-hidden="true">workspace_premium</span></span>
+                      <span class="role-dd-opt-body">
+                        <span class="role-dd-opt-top"><strong>Tier 4 &mdash; Senior Engineer</strong><span class="role-dd-mini tier-t4">STEPS 1–9 + AI</span></span>
+                        <span class="role-dd-opt-desc">Engineering, 3D CAD, GD&amp;T, TFC, Quotation &amp; Reports</span>
+                      </span>
+                      <span class="role-dd-check material-symbols-outlined" aria-hidden="true">check_circle</span>
+                    </button>
+
+                    <button type="button" class="role-dd-opt" role="option" data-role-val="Tier 3" data-tier="t3"
+                      data-title="Tier 3 — Mfg & GD&T Engineer" data-sub="Steps 1–6, 8–9 + AI Assistant (No Quotation)" data-pill="TIER 3">
+                      <span class="role-dd-badge-ico tier-t3"><span class="material-symbols-outlined" aria-hidden="true">precision_manufacturing</span></span>
+                      <span class="role-dd-opt-body">
+                        <span class="role-dd-opt-top"><strong>Tier 3 &mdash; Mfg &amp; GD&amp;T</strong><span class="role-dd-mini tier-t3">NO QUOTE</span></span>
+                        <span class="role-dd-opt-desc">Upload, 3D CAD, Feasibility, GD&amp;T, TFC, Quality &amp; AI</span>
+                      </span>
+                      <span class="role-dd-check material-symbols-outlined" aria-hidden="true">check_circle</span>
+                    </button>
+
+                    <button type="button" class="role-dd-opt" role="option" data-role-val="Tier 2" data-tier="t2"
+                      data-title="Tier 2 — CAD & Quality Inspector" data-sub="Steps 1, 2, 4, 8, 9 (Inspection & 3D)" data-pill="TIER 2">
+                      <span class="role-dd-badge-ico tier-t2"><span class="material-symbols-outlined" aria-hidden="true">fact_check</span></span>
+                      <span class="role-dd-opt-body">
+                        <span class="role-dd-opt-top"><strong>Tier 2 &mdash; Quality Inspector</strong><span class="role-dd-mini tier-t2">STEPS 1,2,4,8,9</span></span>
+                        <span class="role-dd-opt-desc">Upload, Ballooning, 3D Model, Inspection Stats &amp; Standards</span>
+                      </span>
+                      <span class="role-dd-check material-symbols-outlined" aria-hidden="true">check_circle</span>
+                    </button>
+
+                    <button type="button" class="role-dd-opt" role="option" data-role-val="Tier 1" data-tier="t1"
+                      data-title="Tier 1 — Viewer & Drawing Ballooning" data-sub="Steps 1, 2, 4 (Upload, Ballooning & 3D View)" data-pill="TIER 1">
+                      <span class="role-dd-badge-ico tier-t1"><span class="material-symbols-outlined" aria-hidden="true">visibility</span></span>
+                      <span class="role-dd-opt-body">
+                        <span class="role-dd-opt-top"><strong>Tier 1 &mdash; Viewer</strong><span class="role-dd-mini tier-t1">STEPS 1,2,4</span></span>
+                        <span class="role-dd-opt-desc">Upload Drawing, Ballooning &amp; 3D Model Viewer only</span>
+                      </span>
+                      <span class="role-dd-check material-symbols-outlined" aria-hidden="true">check_circle</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Username / Email Field -->
+              <div class="auth-field-group">
+                <label for="gatewayEmail" class="auth-input-label">Username / Email</label>
+                <div class="auth-input-wrap">
+                  <svg class="auth-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+                    <circle cx="12" cy="7" r="4"></circle>
+                  </svg>
+                  <input type="text" id="gatewayEmail" name="username" class="auth-modern-inp auth-inp-with-icon"
+                    placeholder="Enter your username or email" autocomplete="username" required />
+                </div>
+              </div>
+
+              <!-- Password Field with Visibility Toggle -->
+              <div class="auth-field-group">
+                <label for="gatewayPassword" class="auth-input-label">Password</label>
+                <div class="auth-pw-wrap">
+                  <svg class="auth-input-icon" width="16" height="16" viewBox="0 0 24 24" fill="none"
+                    stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                  </svg>
+                  <input type="password" id="gatewayPassword" name="password" class="auth-modern-inp auth-inp-with-icon"
+                    placeholder="Enter your password" autocomplete="current-password" required />
+                  <button type="button" class="auth-eye-btn" id="gatewayEyeBtn" tabindex="0"
+                    aria-label="Toggle password visibility" title="Show / hide password">
+                    <svg class="eye-icon eye-icon-show" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                      stroke="currentColor" stroke-width="2" aria-hidden="true">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                    <svg class="eye-icon eye-icon-hide" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                      stroke="currentColor" stroke-width="2" style="display:none;" aria-hidden="true">
+                      <path
+                        d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24" />
+                      <line x1="1" y1="1" x2="23" y2="23" />
+                    </svg>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Remember Me & Forgot Password Row -->
+              <div class="auth-options-row">
+                <label class="auth-remember-label" for="gatewayRememberMe">
+                  <input type="checkbox" id="gatewayRememberMe" class="auth-checkbox" />
+                  <span class="auth-remember-text">Remember Me</span>
+                </label>
+                <a href="#" id="gatewayForgotLink" class="auth-forgot-link">Forgot Password?</a>
+              </div>
+
+              <!-- Sign In Submit Button -->
+              <button type="submit" class="auth-btn-gradient" id="gatewaySignInSubmit">
+                <span class="btn-text">Sign In</span>
+                <span class="btn-spinner" style="display:none;" aria-hidden="true"></span>
+              </button>
+
+              <!-- Secure Enterprise Access Badge -->
+              <div class="auth-security-badge">
+                <svg class="auth-lock-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                  stroke-width="2" aria-hidden="true">
+                  <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+                  <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+                </svg>
+                <span>Secure Enterprise Access</span>
+              </div>
+
+            </form>
+
+            <!-- Subtle Account Switch -->
+            <div class="auth-bottom-switch">
+              Don't have an enterprise account? <button type="button" id="gatewayToRegisterBtn">Create an
+                account</button>
+            </div>
+          </div>
+
+          <!-- 2. FORGOT PASSWORD CARD (INTEGRATED) -->
+          <div class="auth-card-modern" id="gatewayForgotCard" style="display:none;">
+            <form id="gatewayForgotForm" autocomplete="off">
+              <div class="auth-field-group">
+                <label for="gatewayForgotEmail" class="auth-input-label">Username or Registered Work Email</label>
+                <input type="text" id="gatewayForgotEmail" class="auth-modern-inp"
+                  placeholder="Enter your username or work email" required />
+              </div>
+              <button type="submit" class="auth-btn-gradient" id="gatewayForgotSubmit">
+                <span class="btn-text">Send Reset Instructions</span>
+                <span class="btn-spinner" style="display:none;" aria-hidden="true"></span>
+              </button>
+            </form>
+            <div class="auth-bottom-switch">
+              Remembered your credentials? <button type="button" id="gatewayForgotBackBtn">Return to Sign In</button>
+            </div>
+          </div>
+
+          <!-- 3. MANDATORY INITIAL PASSWORD CHANGE CARD (PRODUCTION COMPLIANCE) -->
+          <div class="auth-card-modern" id="gatewayChangePwCard" style="display:none;">
+            <div class="auth-notice-box">
+              <strong>Initial Security Setup Required</strong>
+              <p>Your administrator account uses initial provisioning credentials. Please establish a private production
+                password before entering the workspace.</p>
+            </div>
+            <form id="gatewayChangePwForm" autocomplete="off">
+              <div class="auth-field-group">
+                <label for="gatewayNewPassword" class="auth-input-label">New Production Password</label>
+                <input type="password" id="gatewayNewPassword" class="auth-modern-inp"
+                  placeholder="Minimum 6 characters" required />
+              </div>
+              <div class="auth-field-group">
+                <label for="gatewayConfirmPassword" class="auth-input-label">Confirm New Password</label>
+                <input type="password" id="gatewayConfirmPassword" class="auth-modern-inp"
+                  placeholder="Re-enter new password" required />
+              </div>
+              <button type="submit" class="auth-btn-gradient" id="gatewayChangePwSubmit">
+                <span class="btn-text">Update Password &amp; Enter Workspace</span>
+                <span class="btn-spinner" style="display:none;" aria-hidden="true"></span>
+              </button>
+            </form>
+          </div>
+
+          <!-- 4. REGISTER CARD (PRESERVED WORKFLOW) -->
+          <div class="auth-card-modern" id="gatewayRegisterCard" style="display:none;">
+            <form id="gatewayRegisterForm" autocomplete="off">
+              <div class="auth-grid-2">
+                <div class="auth-field-group">
+                  <label for="gatewayRegFullName" class="auth-input-label">Full Name</label>
+                  <input type="text" id="gatewayRegFullName" class="auth-modern-inp" placeholder="e.g. Alex Morgan"
+                    autocomplete="name" />
+                </div>
+                <div class="auth-field-group">
+                  <label for="gatewayRegUsername" class="auth-input-label">Username</label>
+                  <input type="text" id="gatewayRegUsername" class="auth-modern-inp" placeholder="e.g. alex_cad"
+                    autocomplete="off" required />
+                </div>
+              </div>
+
+              <div class="auth-grid-2">
+                <div class="auth-field-group">
+                  <label for="gatewayRegCompany" class="auth-input-label">Company / Org</label>
+                  <input type="text" id="gatewayRegCompany" class="auth-modern-inp" placeholder="e.g. Apex Precision"
+                    autocomplete="organization" />
+                </div>
+                <div class="auth-field-group">
+                  <label for="gatewayRegRole" class="auth-input-label">Access Tier (Self-Signup)</label>
+                  <input type="text" id="gatewayRegRole" class="auth-modern-inp" value="Tier 1 — Viewer &amp; Drawing Ballooning"
+                    readonly title="Public self-registration provisions an isolated Tier 1 workspace. Admins can upgrade tiers in the Admin Panel." />
+                </div>
+              </div>
+
+              <div class="auth-field-group">
+                <label for="gatewayRegEmail" class="auth-input-label">Work Email Address</label>
+                <input type="email" id="gatewayRegEmail" class="auth-modern-inp" placeholder="e.g. alex@company.com"
+                  autocomplete="email" />
+              </div>
+
+              <div class="auth-grid-2">
+                <div class="auth-field-group">
+                  <label for="gatewayRegUnit" class="auth-input-label">Preferred Unit</label>
+                  <select id="gatewayRegUnit" class="auth-modern-inp">
+                    <option value="mm">mm (Millimetres &mdash; ISO)</option>
+                    <option value="in">in (Inches &mdash; ASME)</option>
+                    <option value="cm">cm (Centimetres)</option>
+                  </select>
+                </div>
+                <div class="auth-field-group">
+                  <label for="gatewayRegPassword" class="auth-input-label">Password</label>
+                  <div class="auth-pw-wrap">
+                    <input type="password" id="gatewayRegPassword" class="auth-modern-inp" placeholder="Create password"
+                      autocomplete="new-password" required />
+                    <button type="button" class="auth-eye-btn" id="gatewayRegEyeBtn" tabindex="-1"
+                      aria-label="Toggle password visibility">
+                      <svg class="eye-icon eye-icon-show" width="18" height="18" viewBox="0 0 24 24" fill="none"
+                        stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </svg>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <button type="button" class="auth-btn-gradient" id="gatewayRegisterSubmit">
+                <span class="btn-text">Create Account &amp; Sign in</span>
+                <span class="btn-spinner" style="display:none;" aria-hidden="true"></span>
+              </button>
+            </form>
+
+            <div class="auth-bottom-switch">
+              Already have an account? <button type="button" id="gatewayToSignInBtn">Sign in</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Side Footer -->
+        <div class="auth-right-footer">
+          <p class="auth-footer-copyright">&copy; 2026 Nanvi Manufacturing AI. All rights reserved.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <aside class="sidebar">
+    <div class="sidebar-top-scroll">
+      <div class="brand">
+        <a href="/" class="brand-lockup" data-nav-target="website" title="View Public Enterprise Portal">
+          <div class="brand-logo-wrap">
+            <img src="/static/nanvi_logo.png" alt="Nanvi Logo" class="brand-logo" />
+          </div>
+          <div class="brand-sub">CAD &amp; METROLOGY</div>
+        </a>
+        <button type="button" class="brand-portal-btn" data-nav-target="website"
+          title="Return to Public Enterprise Portal" aria-label="Public Website">
+          <span class="material-symbols-outlined" aria-hidden="true">open_in_new</span>
+        </button>
+      </div>
+
+      <div class="side-workpackage-wrap">
+        <div class="side-sec-label">ACTIVE WORKPACKAGE</div>
+        <button type="button" class="side-workpackage-card" id="sideWorkpackageBtn" data-go="1"
+          title="Active Drawing Workpackage">
+          <div class="side-wp-meta">
+            <div class="side-wp-id" id="sideWpName">NO DRAWING LOADED</div>
+            <div class="side-wp-sub" id="sideWpSub">Select or upload engineering sheet</div>
+          </div>
+          <span class="material-symbols-outlined side-wp-ico" aria-hidden="true">unfold_more</span>
+        </button>
+      </div>
+
+      <nav aria-label="Workspace modules" class="side-nav-block">
+        <div class="side-sec-label">WORKSPACE HUBS</div>
+        <div class="modensis-hubs" id="modensisHubs">
+          <button type="button" class="hub-btn on" data-hub="cad" data-go="1"
+            title="Upload Drawing &amp; Inspect 3D Model (Steps 1 &amp; 2)">
+            <span class="material-symbols-outlined" aria-hidden="true">view_in_ar</span>
+            <span class="hub-lbl">Drawing &amp; 3D CAD</span>
+            <span class="hub-step-tag">1&middot;2</span>
+          </button>
+          <button type="button" class="hub-btn" data-hub="meas" data-go="2"
+            title="Measurement Feasibility &amp; GD&amp;T Controls (Steps 3 &amp; 5)">
+            <span class="material-symbols-outlined" aria-hidden="true">straighten</span>
+            <span class="hub-lbl">Measurement Feasibility</span>
+            <span class="hub-step-tag">3&middot;5</span>
+          </button>
+          <button type="button" class="hub-btn" data-hub="mfg" data-go="3"
+            title="Manufacturing Feasibility &amp; TFC (Steps 4 &amp; 6)">
+            <span class="material-symbols-outlined" aria-hidden="true">precision_manufacturing</span>
+            <span class="hub-lbl">Manufacturing Feasibility</span>
+            <span class="hub-step-tag">4&middot;6</span>
+          </button>
+          <button type="button" class="hub-btn" data-hub="quote" data-go="7"
+            title="GUIC &amp; Multi-Format Cost Quotation (Step 7)">
+            <span class="material-symbols-outlined" aria-hidden="true">request_quote</span>
+            <span class="hub-lbl">Cost Quotation (GUIC)</span>
+            <span class="hub-step-tag">7</span>
+          </button>
+          <button type="button" class="hub-btn" data-hub="quality" data-go="8"
+            title="Inspection Statistics, EG-F-01 &amp; Work Standard (Steps 8 & 9)">
+            <span class="material-symbols-outlined" aria-hidden="true">fact_check</span>
+            <span class="hub-lbl">Quality &amp; EG-F-01</span>
+            <span class="hub-step-tag">8&middot;9</span>
+          </button>
+          <button type="button" class="hub-btn" id="openAssistantBtn" data-step="assistant" title="Nanvi AI Assistant">
+            <span class="material-symbols-outlined" aria-hidden="true">psychology</span>
+            <span class="hub-lbl">Nanvi AI Assistant</span>
+            <span class="hub-step-tag">AI</span>
+          </button>
+          <button type="button" class="hub-btn adm-hub-btn" id="openAdminPanelBtn" data-step="admin" hidden
+            title="Admin Panel — Users, Tier 1–4 Roles, Revoke &amp; Email Credentials">
+            <span class="material-symbols-outlined" aria-hidden="true">admin_panel_settings</span>
+            <span class="hub-lbl">Admin Panel</span>
+            <span class="hub-step-tag">ADM</span>
+          </button>
+        </div>
+      </nav>
+    </div>
+
+    <div class="sidebar-bottom-dock">
+      <div class="sidebar-engine-bar">
+        <span class="engine-live-dot" aria-hidden="true"></span>
+        <span class="engine-live-lbl" id="sideThemeModeLbl">OCR ENGINE v2.4</span>
+        <button type="button" class="sidebar-icon-btn" id="themeBtn" title="Toggle Light Blueprint / Dark CAD Mode"
+          aria-label="Toggle contrast mode">
+          <span class="material-symbols-outlined" aria-hidden="true">contrast</span>
+        </button>
+      </div>
+
+      <div class="sidebar-user-footer">
+        <div class="sidebar-user-info" id="userSideCard" title="User Profile">
+          <div class="sidebar-avatar" id="sideUserAvatar">C</div>
+          <div class="sidebar-user-names">
+            <span class="sidebar-uname" id="sideUserName">Client Partner</span>
+            <span class="sidebar-urole" id="sideUserRole">CAD Reviewer</span>
+          </div>
+        </div>
+        <button class="sidebar-logout-btn" id="sideLogoutBtn" title="Sign Out / Switch Account" aria-label="Sign Out">
+          <span class="material-symbols-outlined" aria-hidden="true">logout</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <div id="mobileDrawerBackdrop" class="drawer-backdrop" hidden></div>
+  <button type="button" id="sidebarEdgeToggle" class="sidebar-edge-toggle" title="Minimize / Expand Sidebar"
+    aria-label="Toggle Sidebar">&lsaquo;</button>
+  <main>
+    <header class="topbar">
+      <div class="topbar-left">
+        <button type="button" class="btn sm sidebar-toggle-btn" id="mobileDrawerBtn" title="Show / Hide Sidebar"
+          aria-label="Toggle Sidebar">
+          <span class="material-symbols-outlined" aria-hidden="true">menu</span>
+        </button>
+        <div class="topbar-title-stack">
+          <div id="nanviBreadcrumbs" class="nanvi-breadcrumbs"><span>WORKSPACE</span></div>
+          <h1 id="pageTitle">Upload Your Drawing</h1>
+          <p id="pageSub">Upload a 2D CAD drawing or PDF to extract dimensions, evaluate feasibility, generate 3D CAD,
+            and prepare quotations.</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <span id="nanviOfflineBadge" class="badge bad" hidden>Offline</span>
+        <span id="nanviBusyPill" class="nanvi-busy-pill" hidden><i class="nanvi-spin"></i><span>Loading...</span></span>
+        <button type="button" class="btn sm cmd-trigger-btn" id="openCmdPaletteBtn"
+          title="Open Command Palette (Ctrl+K)">
+          <span class="material-symbols-outlined" aria-hidden="true">search</span>
+          <span>Jump</span>
+          <kbd>Ctrl+K</kbd>
+        </button>
+        <span class="mech-hud-chip" title="Active Mechanical Engineering Standards">ISO 2768 &middot; ASME Y14.5M
+          &middot; MM</span>
+        <div class="proj-pill" id="projPill" hidden>
+          <span class="proj-live-dot" aria-hidden="true"></span>
+          <span id="projName"></span>
+          <em id="projStatus"></em>
+        </div>
+      </div>
+    </header>
+    <div class="stepper-bar">
+      <div class="stepper" id="stepper"></div>
+    </div>
+    <div id="toast" class="toast" hidden></div>
+
+    <!-- 1 UPLOAD (+ Saved Projects Archive) -->
+    <section class="screen" data-screen="1">
+      <div class="workspace-meta-strip card">
+        <div class="meta-kv-group">
+          <div>
+            <div class="meta-k">SUPPORTED INPUTS</div>
+            <div class="meta-v">PDF &middot; DXF &middot; DWG &middot; PNG &middot; TIFF</div>
+          </div>
+          <div>
+            <div class="meta-k">SPECIFICATION LOCK</div>
+            <div class="meta-v mono-num">Immutable Original Text</div>
+          </div>
+          <div>
+            <div class="meta-k">3D CAD OUTPUT</div>
+            <div class="meta-v mono-num">STEP &middot; STL &middot; GLB</div>
+          </div>
+          <div>
+            <div class="meta-k">PIPELINE STATUS</div>
+            <span class="modensis-status-pill ok"><i class="dot-sm"></i>OCR_READY</span>
+          </div>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn sm" data-go="7">
+            <span class="material-symbols-outlined" aria-hidden="true">request_quote</span>
+            <span>GUIC Quotation</span>
+          </button>
+          <button type="button" class="btn sm" data-go="assistant">
+            <span class="material-symbols-outlined" aria-hidden="true">psychology</span>
+            <span>Nanvi AI Assistant</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card" style="padding:20px;margin-top:16px">
+        <div id="drop" class="drop drop-compact">
+          <div class="drop-ico"><span class="material-symbols-outlined" aria-hidden="true">upload_file</span></div>
+          <h2>Drop a 2D CAD Drawing or Engineering PDF</h2>
+          <p class="hint" style="margin:4px 0 14px">PDF, DXF, DWG, PNG, JPG, WEBP, TIFF &mdash; original drawing values
+            remain locked &amp; traceable</p>
+          <button class="btn primary big-cta" id="pickBtn">
+            <span class="material-symbols-outlined" aria-hidden="true">folder_open</span>
+            <span>Select Drawing File</span>
+          </button>
+          <input type="file" id="file" accept=".png,.jpg,.jpeg,.bmp,.tif,.tiff,.webp,.pdf,.dxf,.dwg" hidden />
+          <div class="progress" id="upProg" hidden>
+            <div></div><span id="upMsg">Preparing image &amp; extracting measurements...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="grid2" style="margin-top:16px">
+        <div class="card">
+          <div class="card-h" style="flex-wrap:wrap;gap:8px">
+            <h3>Saved Drawing Projects</h3>
+            <div class="row" style="gap:6px">
+              <input type="text" class="inp sm" id="projHistSearch" placeholder="Search drawing name..."
+                style="width:190px" />
+              <button type="button" class="btn sm" id="refreshHistBtn">
+                <span class="material-symbols-outlined" aria-hidden="true">refresh</span>
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+          <div class="tbl-wrap">
+            <table class="tbl" id="histTbl">
+              <thead>
+                <tr>
+                  <th>Drawing</th>
+                  <th>Type</th>
+                  <th>Status</th>
+                  <th>Models</th>
+                  <th>Uploaded</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Processing Log</h3>
+          <ul class="timeline" id="histLog">
+            <li class="hint">Upload or select a project to inspect extraction &amp; CAD logs.</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2 MEASUREMENT FEASIBILITY STUDY (Interactive Drawing Diagram + Drawing Parameters & Measurement Systems) -->
+    <section class="screen" data-screen="2" hidden>
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h" style="flex-wrap:wrap;gap:8px">
+            <div>
+              <h3>Measurement Feasibility Study &amp; Drawing Diagram</h3>
+              <p class="hint" style="margin:2px 0 0">Click a balloon/callout to inspect its original specification, <b>+
+                  Draw Box (OCR Add)</b> to capture a missed callout, or <b>Move Selected Box</b> to relocate one.</p>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+              <span class="badge warn" id="inspReviewBadge">Needs Review: 0</span>
+              <span class="badge info" id="inspFeedbackBadge">YOLO Feedback Saved: 0</span>
+            </div>
+          </div>
+
+          <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:space-between;margin-bottom:8px">
+            <div class="seg" id="inspCanvasModeSeg">
+              <button type="button" data-tool="select" class="on">Select / Highlight</button>
+              <button type="button" data-tool="add_balloon" title="Click, draw a box on any value, then confirm to create its balloon &amp; add to table">+ Add Balloon</button>
+              <button type="button" data-tool="draw">+ Draw Box (OCR Add)</button>
+              <button type="button" data-tool="move">Move Selected Box</button>
+            </div>
+            <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
+              <div class="seg" id="inspImgModeSeg">
+                <button type="button" data-mode="overlay" class="on">Balloon Overlay</button>
+                <button type="button" data-mode="printable"
+                  title="Clean uncluttered boxes &amp; numbered balloons formatted for shop-floor printing">Print Sheet
+                  (Shop Floor)</button>
+                <button type="button" data-mode="original">Original Sheet</button>
+              </div>
+              <button type="button" class="btn sm" id="inspPrintSheetBtn"
+                title="Print uncluttered shop-floor ballooned sheet"><span class="material-symbols-outlined"
+                  aria-hidden="true">print</span> Print Sheet</button>
+              <a class="btn sm" id="dlInspPrintablePdfStep2Btn" href="#" download
+                title="Download print-ready shop-floor PDF"><span class="material-symbols-outlined"
+                  aria-hidden="true">picture_as_pdf</span> Print PDF</a>
+              <div style="position:relative;display:inline-block">
+                <button type="button" class="btn sm" id="inspCustomizeBtn"
+                  title="Customize balloon shape (endcaps / capsule), highlight style, colors, and numbering">
+                  <span class="material-symbols-outlined" aria-hidden="true">tune</span> Customize Balloons
+                </button>
+                <div id="inspCustomizePanel" hidden
+                  style="position:absolute;right:0;top:calc(100% + 6px);z-index:40;min-width:305px;padding:12px 14px;border-radius:10px;background:var(--surface,#fff);border:1px solid var(--border,#cbd5e1);box-shadow:0 10px 28px rgba(15,23,42,.18);display:flex;flex-direction:column;gap:10px;font-size:12px;color:var(--txt-primary,#0f172a)">
+                  <div class="row" style="justify-content:space-between;align-items:center">
+                    <strong>Customize Balloons</strong>
+                    <button type="button" class="btn sm" id="inspCustomizeCloseBtn" style="padding:2px 8px">Done</button>
+                  </div>
+                  <div class="row" style="justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border-radius:8px;background:var(--surface-alt,#f1f5f9)">
+                    <span id="inspCustomizeTargetLbl" style="font-weight:600">Apply to: All</span>
+                    <div class="seg" id="inspCustomizeScopeSeg">
+                      <button type="button" data-scope="selected" id="inspScopeSelectedBtn" disabled>Selected</button>
+                      <button type="button" data-scope="all" id="inspScopeAllBtn" class="on">All</button>
+                    </div>
+                  </div>
+                  <label class="row" style="justify-content:space-between;align-items:center;gap:8px">
+                    <span>Badge Shape</span>
+                    <select id="inspBadgeShape" class="inp sm" style="max-width:175px">
+                      <option value="auto_cls" selected>Default (Auto)</option>
+                      <option value="endcaps">Endcap Capsule</option>
+                      <option value="capsule">Open Capsule</option>
+                    </select>
+                  </label>
+                  <label class="row" style="justify-content:space-between;align-items:center;gap:8px">
+                    <span>Mark Style</span>
+                    <select id="inspBalloonStyle" class="inp sm" style="max-width:175px">
+                      <option value="outline_glow" selected>Glow + Outline (Clear)</option>
+                      <option value="in_place_only">In-place Glow</option>
+                      <option value="solid">Solid Filled Badges</option>
+                    </select>
+                  </label>
+                  <div class="row" style="justify-content:space-between;align-items:center;gap:8px;padding-top:4px;border-top:1px solid var(--border,#e2e8f0)">
+                    <span id="inspColorScopeLbl">Color</span>
+                    <div class="row" style="gap:6px;align-items:center">
+                      <input type="color" id="inspColorAll" value="#1d4ed8" style="width:28px;height:22px;padding:0;border:1px solid var(--border);border-radius:4px;cursor:pointer" />
+                      <button type="button" class="btn sm" id="inspColorAllBtn" style="padding:2px 8px">Apply</button>
+                    </div>
+                  </div>
+                  <div class="row" style="justify-content:space-between;align-items:center;gap:6px">
+                    <label style="display:inline-flex;align-items:center;gap:4px" title="Dimensions">Dim <input type="color" id="inspColorDim" value="#1d4ed8" style="width:24px;height:20px;padding:0;border:1px solid var(--border);border-radius:4px;cursor:pointer" /></label>
+                    <label style="display:inline-flex;align-items:center;gap:4px" title="GD&amp;T / Finish">GD&amp;T <input type="color" id="inspColorGdt" value="#0f766e" style="width:24px;height:20px;padding:0;border:1px solid var(--border);border-radius:4px;cursor:pointer" /></label>
+                    <label style="display:inline-flex;align-items:center;gap:4px" title="Reference / Notes">Ref <input type="color" id="inspColorRef" value="#475569" style="width:24px;height:20px;padding:0;border:1px solid var(--border);border-radius:4px;cursor:pointer" /></label>
+                    <label style="display:inline-flex;align-items:center;gap:4px" title="Flagged / Review">Rev <input type="color" id="inspColorReview" value="#dc2626" style="width:24px;height:20px;padding:0;border:1px solid var(--border);border-radius:4px;cursor:pointer" /></label>
+                  </div>
+                  <div class="row" style="justify-content:space-between;align-items:center;gap:6px;padding-top:4px;border-top:1px solid var(--border,#e2e8f0)">
+                    <span>Renumber</span>
+                    <div class="row" style="gap:6px;align-items:center">
+                      <input type="text" id="inspRenumberStart" class="inp sm" value="1" placeholder="1 or B1" style="width:68px" />
+                      <button type="button" class="btn sm" id="inspRenumberBtn" style="padding:2px 8px">Renumber</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="seg" id="imgToggle">
+                <button type="button" data-k="preview">Preview</button>
+                <button type="button" data-k="enhanced">Enhanced</button>
+                <button type="button" data-k="annotated" title="Interactive Red/Yellow ROI selector">ROI Zones</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="cad-hud-bezel">
+            <div class="cad-hud-header">
+              <div class="cad-hud-left">
+                <span class="hud-live-dot" aria-hidden="true"></span>
+                <span>2D_DRAWING_HUD // BALLOON_LAYER</span>
+              </div>
+              <div class="cad-hud-tags">
+                <span class="cad-hud-chip">INTERACTIVE OCR</span>
+                <span class="cad-hud-chip cad-hud-chip-ok">TRACEABLE</span>
+              </div>
+            </div>
+            <div class="insp-img-pane" id="inspImgPane">
+              <div class="insp-canvas-stage" id="inspCanvasStage">
+                <img id="inspReviewImg" alt="Inspection Drawing" />
+                <canvas id="inspImgCanvas"></canvas>
+              </div>
+            </div>
+            <div class="cad-hud-footer">
+              <span>ORTHOGRAPHIC SHEET VIEWPORT</span>
+              <span>CLICK CALLOUT TO INSPECT &middot; DRAG TO ADD / MOVE</span>
+            </div>
+          </div>
+
+          <div id="roiModePanel" hidden>
+            <div class="roi-toolbar" id="roiToolbar">
+              <div class="roi-tools">
+                <span class="roi-lbl">&#127919; <b>Select Region on Image:</b></span>
+                <button class="btn sm roi-btn" data-roi-mode="draw_circle"
+                  title="Click and drag a Red Circle around the Drawing View">&#11093; Draw Red Circle
+                  (Drawing)</button>
+                <button class="btn sm roi-btn" data-roi-mode="draw_rect"
+                  title="Click and drag a Red Box around the Drawing View">&#11036; Draw Red Box (Drawing)</button>
+                <button class="btn sm roi-btn notes-btn" data-roi-mode="notes_rect"
+                  title="Click and drag a Yellow Box around the Additional Notes">&#128999; Draw Yellow Box
+                  (Notes)</button>
+                <button class="btn sm" id="roiClearBtn" title="Clear drawn circles/boxes">&#128260; Clear</button>
+              </div>
+              <div class="roi-actions">
+                <span class="hint" id="roiStatusText">Tip: Auto-detected Red (Drawing) &amp; Yellow (Notes) zones are
+                  shown. Or draw your own Circle/Box!</span>
+                <button class="btn accent-green sm" id="roiApplyBtn">&#9889; Analyze Drawing &amp; Generate 3D
+                  Model</button>
+              </div>
+            </div>
+            <div class="imgwrap" id="imgWrap">
+              <img id="drawImg" alt="drawing" />
+              <canvas id="roiCanvas"></canvas>
+            </div>
+          </div>
+
+          <div class="insp-selected-bar" id="inspAddBalloonBar" style="margin-top:8px;background:#f0fdf4;border:1px solid #86efac" hidden>
+            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;width:100%;justify-content:space-between">
+              <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+                <strong style="color:#166534">New Balloon Preview:</strong>
+                <label class="row" style="gap:4px;align-items:center;font-size:12px">
+                  <span>Balloon #</span>
+                  <input type="text" id="inspConfirmBalloonNum" class="inp sm" style="width:60px" />
+                </label>
+                <label class="row" style="gap:4px;align-items:center;font-size:12px">
+                  <span>Value</span>
+                  <input type="text" id="inspConfirmBalloonVal" class="inp sm" style="width:160px" />
+                </label>
+                <label class="row" style="gap:4px;align-items:center;font-size:12px">
+                  <span>Type</span>
+                  <select id="inspConfirmBalloonType" class="inp sm">
+                    <option value="linear">linear</option>
+                    <option value="diameter">diameter</option>
+                    <option value="radius">radius</option>
+                    <option value="angle">angle</option>
+                    <option value="chamfer">chamfer</option>
+                    <option value="gdt:frame">gdt</option>
+                    <option value="surface_finish">surface_finish</option>
+                    <option value="reference">reference</option>
+                    <option value="note">note</option>
+                  </select>
+                </label>
+              </div>
+              <div class="row" style="gap:6px;align-items:center">
+                <button type="button" class="btn sm primary" id="inspConfirmAddBalloonBtn">Confirm &amp; Add</button>
+                <button type="button" class="btn sm" id="inspCancelAddBalloonBtn">Cancel</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="insp-selected-bar" id="inspSelectedCalloutBar" style="margin-top:8px" hidden>
+            <span id="inspSelectedCalloutText" class="hint">No callout selected.</span>
+            <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+              <label class="row" style="gap:4px;align-items:center;font-size:12px" title="Shape for only this selected balloon">
+                <span>Shape</span>
+                <select id="inspSelBadgeShape" class="inp sm">
+                  <option value="">Default (Auto)</option>
+                  <option value="endcaps">Endcap Capsule</option>
+                  <option value="capsule">Open Capsule</option>
+                </select>
+              </label>
+              <label class="row" style="gap:4px;align-items:center;font-size:12px" title="Color for only this selected balloon">
+                <span>Color</span>
+                <input type="color" id="inspSelColor" value="#1d4ed8" style="width:24px;height:22px;padding:0;border:1px solid var(--border);border-radius:4px;cursor:pointer" />
+              </label>
+              <button type="button" class="btn sm" id="inspSelColorReset" title="Reset this balloon to category color">Auto</button>
+              <button type="button" class="btn sm primary" data-go="3">&#128207; Edit Tolerances &amp; Build 3D
+                &rarr;</button>
+            </div>
+          </div>
+
+          <div class="legend" style="margin-top:8px">
+            <span><i style="background:#16a34a"></i>Existing Balloon / Linear</span>
+            <span><i style="background:#2563eb"></i>Auto-Numbered Balloon / View</span>
+            <span><i style="background:#9333ea"></i>Added Balloon</span>
+            <span><i style="background:#dc2626"></i>Needs Review / Ignored Iso</span>
+            <span><i style="background:#eab308"></i>Notes, Tables &amp; Legend</span>
+          </div>
+          <div class="hint" id="inspHybridBanner"
+            style="margin-top:6px;padding:8px 12px;border-radius:8px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-weight:600"
+            hidden></div>
+          <div class="hint" id="inspMetaSummary" style="margin-top:6px"></div>
+        </div>
+
+        <div class="stack">
+          <div class="stats" id="stats" hidden></div>
+          <div class="card" id="measSysSummaryCard" hidden>
+            <div class="card-h">
+              <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">straighten</span> Measurement System
+                &amp; Metrology Capability</h3>
+              <span class="badge info" id="measFeasCountBadge">Pending: 0</span>
+            </div>
+            <div id="measSystemSummaryBody" class="hint">Evaluating gauge capability &amp; 10:1 measurement resolution
+              rule...</div>
+          </div>
+          <div class="card">
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">architecture</span> Geometry
+              Measurements Read From Drawing (Red Zone)</h3>
+            <div id="autoSummary" class="hint">-</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Unified link notice in Step 2 + legacy #dimTbl preserved inside collapsible details (hidden, kept for future use) -->
+      <div class="card" id="measParamsQuickCard" style="margin-top:18px" hidden>
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3>Drawing Parameters &amp; Measurement Feasibility</h3>
+            <span class="hint">Measurement &amp; Manufacturing parameter decisions are unified in <b>Step 3
+                (Manufacturing Feasibility Study)</b> so you can review everything in one table.</span>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn accent-green sm" id="measFeasBuild3dBtn"><span
+                class="material-symbols-outlined" aria-hidden="true">view_in_ar</span> Build 3D Model &rarr;</button>
+            <button type="button" class="btn primary sm" data-go="3">Open Unified Feasibility Table (Step 3)
+              &rarr;</button>
+          </div>
+        </div>
+        <details style="margin-top:8px">
+          <summary class="hint" style="cursor:pointer;font-weight:600">Expand Measurement-Only Quick Table</summary>
+          <div class="row" style="gap:8px;flex-wrap:wrap;margin:10px 0">
+            <div class="seg" id="dimFilter">
+              <button data-f="all" class="on">All Parameters</button>
+              <button data-f="point">Decimal Values</button>
+              <button data-f="inside">Internal Features</button>
+              <button data-f="holes">Holes / &Oslash; / R / GD&amp;T</button>
+            </div>
+            <button type="button" class="btn primary sm" id="saveMeasFeasBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">check</span> Save Measurement Decisions</button>
+          </div>
+          <div class="tbl-wrap" style="margin-top:10px">
+            <table class="tbl feas-tbl" id="dimTbl">
+              <thead>
+                <tr>
+                  <th>Serial Number</th>
+                  <th>Parameter</th>
+                  <th>Parameter Description</th>
+                  <th>Specification</th>
+                  <th>Measurement System</th>
+                  <th>Feasibility Status</th>
+                  <th>Engineer Comments</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </details>
+        <div class="add-row" style="margin-top:12px">
+          <input id="nName" placeholder="Parameter (e.g. hole_diameter or flatness)" /><input id="nVal" type="number"
+            step="any" placeholder="Numeric Value" />
+          <select id="nUnit">
+            <option>mm</option>
+            <option>cm</option>
+            <option>in</option>
+            <option>deg</option>
+          </select>
+          <button class="btn sm" id="addDim">+ Add Parameter</button>
+          <span class="sp"></span>
+          <button class="btn primary sm" id="saveDims" hidden>Save</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3 MANUFACTURING FEASIBILITY STUDY (BoC -> 3D Values Table + Process Routing + Manufacturing Feasibility Verification) -->
+    <section class="screen" data-screen="3" hidden>
+      <div class="card">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3>Editable Characteristics &amp; 3D Build Values Table</h3>
+            <span class="hint">Edit <b>Characteristic</b>, <b>Unit</b>, <b>Nominal</b>, <b>Tol+</b>, <b>Tol-</b>, or
+              <b>Min</b> for engineering calculations &amp; 3D reconstruction. Original drawing specifications remain
+              protected separately. Yellow rows need review.</span>
+          </div>
+          <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+            <label class="row" style="gap:6px;font-size:12px;color:var(--txt-secondary);align-items:center"
+              title="Which value column from the table is used to construct the 3D CAD solid">
+              <span>3D Build Basis</span>
+              <select id="inspValueMode" class="inp sm">
+                <option value="nominal" selected>Nominal (Default)</option>
+                <option value="min">Min (Nominal - Tol- / Min)</option>
+                <option value="max">Max (Nominal + Tol+ / Max)</option>
+                <option value="mean">Mid-Tolerance Mean</option>
+              </select>
+            </label>
+            <label class="row" style="gap:6px;font-size:12px;color:var(--txt-secondary);align-items:center"
+              title="Auto-numbering order when drawing has no existing balloons">
+              <span>Numbering</span>
+              <select id="inspNumberingOrder" class="inp sm">
+                <option value="reading" selected>Reading order (default)</option>
+                <option value="clockwise">Clockwise</option>
+              </select>
+            </label>
+            <label class="row" style="gap:6px;font-size:12px;color:var(--txt-secondary);align-items:center"
+              title="Fresh sequential ballooning ignores old printed balloon numbers so every diagram value is verified cleanly">
+              <span>Balloons</span>
+              <select id="inspBalloonMode" class="inp sm">
+                <option value="fresh">Fresh sequential (1..N)</option>
+                <option value="preserve_existing" selected>Keep drawing balloons</option>
+              </select>
+            </label>
+            <button type="button" class="btn sm" id="inspRefreshBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">refresh</span> Re-run Extraction</button>
+            <button type="button" class="btn primary sm" id="inspSaveRegenBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">verified</span> Save Edits, Build 3D &amp; Update Reports</button>
+          </div>
+        </div>
+
+        <div class="hint" id="inspReviewHybridBanner"
+          style="margin-top:8px;padding:8px 12px;border-radius:8px;background:#fef3c7;color:#92400e;border:1px solid #f59e0b;font-weight:600"
+          hidden></div>
+        <div class="insp-tbl-wrap insp-tbl-full" style="margin-top:10px">
+          <table class="tbl insp-tbl" id="inspReviewTbl">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Balloon</th>
+                <th>Source</th>
+                <th>Class</th>
+                <th>View</th>
+                <th>Type</th>
+                <th>Characteristic</th>
+                <th>Unit</th>
+                <th>Nominal</th>
+                <th>Tol+</th>
+                <th>Tol-</th>
+                <th>Min</th>
+                <th>Max</th>
+                <th>Needs Review</th>
+                <th>Conf</th>
+                <th>Notes / Alerts</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <div class="add-row" style="margin-top:10px;flex-wrap:wrap">
+          <input id="inspAddBalloon" type="text" style="max-width:78px" placeholder="Balloon #" />
+          <select id="inspAddClass" style="max-width:76px" title="Classification">
+            <option value="none">none</option>
+            <option value="KEY">KEY</option>
+            <option value="SC">SC</option>
+            <option value="CC">CC</option>
+          </select>
+          <input id="inspAddView" style="max-width:110px" placeholder="View" value="Front View" />
+          <select id="inspAddType" style="max-width:115px">
+            <option value="linear">linear</option>
+            <option value="diameter">diameter</option>
+            <option value="radius">radius</option>
+            <option value="angle">angle</option>
+            <option value="chamfer">chamfer</option>
+            <option value="gdt:position">gdt</option>
+            <option value="surface_finish">surface_finish</option>
+            <option value="reference">reference</option>
+            <option value="datum">datum</option>
+            <option value="note">note</option>
+          </select>
+          <input id="inspAddChar" style="min-width:160px;flex:1"
+            placeholder="Characteristic (e.g. &Oslash;12 &plusmn;0.1)" />
+          <input id="inspAddNom" type="number" step="any" style="max-width:82px" placeholder="Nominal" />
+          <input id="inspAddTolP" type="number" step="any" style="max-width:72px" placeholder="Tol+" />
+          <input id="inspAddTolM" type="number" step="any" style="max-width:72px" placeholder="Tol-" />
+          <select id="inspAddUnit" style="max-width:72px">
+            <option>mm</option>
+            <option>in</option>
+            <option>cm</option>
+            <option>deg</option>
+          </select>
+          <button type="button" class="btn sm" id="inspAddRowBtn">+ Add Row</button>
+        </div>
+
+        <div class="hint" id="meas3dStatusBanner"
+          style="margin-top:10px;padding:8px 12px;border-radius:8px;background:var(--panel2);border:1px solid var(--line)">
+          3D Model Basis: <b>Nominal</b> &mdash; edit values above to automatically rebuild the 3D CAD solid from this
+          table, or click <b>Save Edits, Build 3D &amp; Update Reports</b>.
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:18px">
+        <div class="card-h" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">precision_manufacturing</span> Unified
+              Measurement &amp; Manufacturing Feasibility Study</h3>
+            <span class="hint">Review and update Measurement System, Manufacturing Process, Feasibility (Y/N), and
+              Engineer Comments in one table.</span>
+          </div>
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <input type="text" class="inp sm" id="mfgFeasSearch" placeholder="Filter spec / gauge / process..."
+              style="width:190px" />
+            <span class="badge info" id="mfgFeasCountBadge">Pending: 0</span>
+            <button type="button" class="btn primary sm" id="saveMfgFeasBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">check</span> Save Unified Feasibility Decisions</button>
+          </div>
+        </div>
+        <div class="tbl-wrap" style="max-height:480px">
+          <table class="tbl feas-tbl" id="mfgFeasTbl">
+            <thead>
+              <tr>
+                <th>Sl #</th>
+                <th>Parameter Description</th>
+                <th>Specification</th>
+                <th>Measurement System</th>
+                <th>Meas. Feasible</th>
+                <th>Meas. Comments</th>
+                <th>Manufacturing Process</th>
+                <th>Mfg. Feasible</th>
+                <th>Mfg. Comments</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="row-end" style="gap:10px;flex-wrap:wrap">
+        <button class="btn" data-go="2">&larr; Back to Measurement Feasibility Study</button>
+        <button class="btn primary" id="measBuild3dGo5Btn"><span class="material-symbols-outlined"
+            aria-hidden="true">view_in_ar</span> Build 3D from Table &amp; View Model &rarr;</button>
+      </div>
+    </section>
+
+    <!-- 4 3D MODEL (Unified 3D CAD Viewport, Validation & Stage 6-8 Table-Built Features) -->
+    <section class="screen" data-screen="4" hidden>
+      <div class="preview-top-actions card">
+        <div class="preview-title-block">
+          <span class="view-active-badge" id="activeViewBadge">ISOMETRIC 3D VIEW</span>
+          <div>
+            <h3 id="activeViewHeading" style="margin:0">3D Model &amp; Geometric Reconstruction</h3>
+            <span class="hint">Click <b>Front, Top &amp; Side Views</b> or <b>3D Isometric</b> to inspect the CAD solid
+              built automatically from the <b>Editable Characteristics &amp; 3D Build Values Table</b>.</span>
+          </div>
+        </div>
+        <div class="row" style="flex-wrap:wrap;gap:10px">
+          <button class="btn" id="goSelectRegionBtn"
+            title="Draw a Red Circle or Box around the drawing to re-detect"><span class="material-symbols-outlined"
+              aria-hidden="true">crop_free</span> Analyze Drawing Region</button>
+          <button class="btn" data-go="3" title="Edit Characteristic, Unit, Nominal, Tol+, Tol-, Min in the table"><span
+              class="material-symbols-outlined" aria-hidden="true">edit_note</span> Edit Table Values</button>
+          <button class="btn primary" id="dlReportImgBtn"><span class="material-symbols-outlined"
+              aria-hidden="true">image</span> Download Complete Report (PNG)</button>
+          <button class="btn accent-green" id="printReportBtn"><span class="material-symbols-outlined"
+              aria-hidden="true">picture_as_pdf</span> Download Report (PDF)</button>
+          <button class="btn accent-blue" data-go="5"><span class="material-symbols-outlined"
+              aria-hidden="true">straighten</span> Proceed to GD&amp;T &rarr;</button>
+        </div>
+      </div>
+
+      <div class="grid-viewer" style="margin-top:16px">
+        <div class="stack">
+          <div class="card viewer-card">
+            <div class="viewer-bar">
+              <div class="seg view-seg" id="viewBtns">
+                <button data-v="front" title="Show Front 3D View">&#11035; Front View</button>
+                <button data-v="top" title="Show Top 3D View">&#11036; Top View</button>
+                <button data-v="side" title="Show Side 3D View">&#9645; Side View</button>
+                <button data-v="back" title="Show Back 3D View">&#9635; Back View</button>
+                <button data-v="iso" class="on" title="Show 3D Isometric View with PMI Callouts">&#129482; 3D
+                  Isometric</button>
+              </div>
+              <span class="sp"></span>
+              <label class="chk"><input type="checkbox" id="dimToggle" checked /> <b>3D PMI Callouts</b></label>
+              <label class="chk"><input type="checkbox" id="wire" /> Wireframe</label>
+              <label class="chk" title="Slice 3D model along cross-section plane"><input type="checkbox"
+                  id="sectionCutToggle" /> Section Cut</label>
+              <input type="range" id="sectionCutSlider" min="-1" max="1" step="0.02" value="0"
+                style="width:76px;display:none" title="Move section cut plane" />
+              <button class="btn sm" id="snapCurrentViewBtn" title="Download current 3D view + measurements"><span
+                  class="material-symbols-outlined" aria-hidden="true">photo_camera</span> Save This View</button>
+              <button class="btn sm" id="resetView">Reset</button>
+            </div>
+            <div class="cad-hud-bezel cad-hud-3d">
+              <div class="cad-hud-header">
+                <div class="cad-hud-left">
+                  <span class="material-symbols-outlined cad-hud-ico" aria-hidden="true">view_in_ar</span>
+                  <span>3D_STEP_VIEWPORT // ISO_METRIC</span>
+                </div>
+                <div class="cad-hud-tags">
+                  <span class="cad-hud-chip">SHADED + PMI</span>
+                </div>
+              </div>
+              <div id="viewer">
+                <div class="cad-watermark">
+                  <img src="/static/nanvi_logo.png" alt="Nanvi" />
+                  <span>CAD PMI VIEW</span>
+                </div>
+                <canvas id="triadCanvas" width="110" height="110" title="3D Coordinate Axes (X, Y, Z)"></canvas>
+              </div>
+              <div class="cad-hud-footer">
+                <span>SOLID CAD RECONSTRUCTION (STEP / STL)</span>
+                <span>ORBIT: LEFT-DRAG &middot; PAN: RIGHT-DRAG &middot; ZOOM: SCROLL</span>
+              </div>
+            </div>
+            <div class="hint center">Left-drag: Rotate 3D &middot; Right-drag: Move &middot; Scroll: Zoom &middot; Click
+              any View Button above to inspect view data</div>
+          </div>
+
+          <div class="card below-view-card" id="belowViewCard">
+            <div class="card-h">
+              <div>
+                <h3 id="belowViewTitle">Isometric View &mdash; Model Parameters</h3>
+                <span class="hint" id="belowViewSub">Showing dimensions, holes, tolerances, and immutable drawing
+                  specifications for the selected 3D view.</span>
+              </div>
+              <span class="badge ok" id="belowViewUnitBadge">Unit: mm</span>
+            </div>
+            <div class="view-summary-boxes" id="viewSummaryBoxes"></div>
+            <div class="tbl-wrap">
+              <table class="tbl measure-report-tbl" id="viewMeasureTbl">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Parameter Description</th>
+                    <th>Category</th>
+                    <th>Measurement Value</th>
+                    <th>Precise Measurement Value</th>
+                    <th>Position / Location</th>
+                    <th>Details / Tolerance</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="stack">
+          <div class="card" id="insp3dCard">
+            <div class="card-h" style="flex-wrap:wrap;gap:8px">
+              <div>
+                <h3 style="margin:0"><span class="material-symbols-outlined h-ico" aria-hidden="true">verified</span>
+                  Measurement Feasibility 3D Validation</h3>
+                <span class="hint" id="inspPartClassText">Built automatically from Measurement Feasibility detection
+                  values (Step 2)</span>
+              </div>
+              <div class="row" style="gap:6px">
+                <span class="badge info" id="insp3dClassBadge">-</span>
+                <button type="button" class="btn sm primary" id="inspBuild3dBtn"><span class="material-symbols-outlined"
+                    aria-hidden="true">refresh</span> Rebuild 3D from Measurement Feasibility</button>
+              </div>
+            </div>
+
+            <div id="insp3dValidationList" class="hint" style="margin-top:8px">Builds automatically and exclusively from
+              Measurement Feasibility detection values (2D diagram detections &amp; parameters in Step 2).</div>
+
+            <div id="inspFeatureEditorWrap" style="margin-top:10px" hidden>
+              <div class="tbl-wrap" style="max-height:240px;overflow:auto">
+                <table class="tbl insp-tbl" id="inspFeatureTbl">
+                  <thead>
+                    <tr>
+                      <th>Feature</th>
+                      <th>&Oslash; / Size</th>
+                      <th>L / Depth</th>
+                      <th>W / T</th>
+                      <th>Qty</th>
+                      <th>Edit dimensions</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+              <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
+                <button type="button" class="btn primary sm" id="inspRebuildFeaturesBtn" hidden>&#10004; Rebuild 3D
+                  &amp; Save Feedback</button>
+                <a class="btn sm" id="dlInsp3dStep" href="#" download>STEP</a>
+                <a class="btn sm" id="dlInsp3dStl" href="#" download>STL</a>
+                <a class="btn sm" id="dlInsp3dSource" href="#" download>Editable Python</a>
+                <a class="btn sm" id="dlInsp3dParams" href="#" download>CAD Parameters</a>
+                <a class="btn sm" id="dlInsp3dFeatures" href="#" download>CAD Features JSON</a>
+                <a class="btn sm" id="dlInsp3dXlsx" href="#" download>Excel</a>
+                <a class="btn accent-green sm" id="dlInsp3dPdf" href="#" download>PDF</a>
+              </div>
+            </div>
+
+            <div id="inspReprojWrap" style="margin-top:10px" hidden>
+              <div class="card-h" style="margin-bottom:4px">
+                <span class="hint"><b>2D Re-projection Match Overlay</b></span>
+                <span class="badge ok" id="inspReprojScoreBadge">-</span>
+              </div>
+              <div class="mini-draw-wrap"><img id="inspReprojImg" alt="3D Re-projection Overlay" /></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>3D Model Summary</h3>
+            <div id="modelInfo" class="hint">Building 3D model automatically from Editable Characteristics &amp; 3D
+              Build Values Table...</div>
+          </div>
+          <div class="card">
+            <div class="card-h">
+              <h3>Inspection Overlay &amp; Detected Regions</h3><button class="btn sm" data-go="2">&#11093; Open
+                Diagram</button>
+            </div>
+            <div class="mini-draw-wrap"><img id="miniDrawImg" alt="2D Drawing" /></div>
+          </div>
+          <div class="card">
+            <h3>Quality Checks</h3>
+            <ul class="checks" id="checks"></ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 5 GD&T (Geometric Dimensioning & Tolerancing + Manufacturing Tolerance Achievability Verification) -->
+    <section class="screen" data-screen="5" hidden>
+      <div class="card" id="gdtHeaderSummaryCard" style="margin-bottom:18px" hidden>
+        <div class="card-h" style="flex-wrap:wrap;gap:12px">
+          <div>
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">straighten</span> GD&amp;T &amp;
+              Manufacturing Tolerance Feasibility Verification</h3>
+            <p class="hint" style="margin:4px 0 0">
+              Evaluates GD&amp;T controls (ASME Y14.5 / ISO 1101) against machining accuracy, datum constraints,
+              tooling/fixtures, and CMM metrology. Review system capability and record final <b>Yes / No</b> decisions
+              &amp; comments.
+            </p>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <span class="badge ok" id="projDetectedBadge">1st Angle (ISO)</span>
+            <span class="badge info" id="gdtFeasCountBadge">Pending: 0</span>
+            <button class="btn sm" id="runOrchestratorBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">bolt</span> Re-run Intelligence Evaluation</button>
+            <button class="btn primary sm" id="saveGdtFeasBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">check</span> Save GD&amp;T Feasibility Decisions</button>
+            <button class="btn sm" data-go="6">Continue to TFC &rarr;</button>
+          </div>
+        </div>
+
+        <!-- Angle Projection Summary + hidden legacy compatibility nodes -->
+        <p class="hint" style="margin:8px 0 0">Drawing standard: <strong id="projTitle">1st Angle Projection
+            (ISO)</strong></p>
+        <span hidden id="projBanner"></span><span hidden id="projSymbol"></span>
+        <span hidden id="projDesc"></span><span hidden id="topViewRule"></span>
+        <span hidden id="rightViewRule"></span>
+        <span hidden id="bonusCalcStatusBadge"></span>
+        <span hidden id="calcFeatureType"></span><span hidden id="calcNominal"></span>
+        <span hidden id="calcTolPlus"></span><span hidden id="calcTolMinus"></span>
+        <span hidden id="calcBaseGdt"></span><span hidden id="calcModifier"></span>
+        <span hidden id="calcActualSize"></span><button hidden id="calcBonusBtn"></button>
+        <span hidden id="calcResultsBox"></span><span hidden id="kpiMmc"></span>
+        <span hidden id="kpiLmc"></span><span hidden id="kpiBonus"></span>
+        <span hidden id="kpiTotalTol"></span><span hidden id="calcFormulaDesc"></span>
+      </div>
+
+      <div class="card" style="margin-bottom:18px">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">table_chart</span> GD&amp;T Feature
+              Control Frames &mdash; Manufacturing Feasibility Table</h3>
+            <span class="hint">System Capability Assessment reflects physical machining &amp; fixture limits. Select
+              your final <b>Manufacturing Tolerance Achievable?</b> decision and enter <b>Engineer Comments</b>.</span>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <input id="addGdtInput" class="inp sm" style="min-width:220px"
+              placeholder="Add GD&amp;T FCF (e.g. [&perp;|0.005|A|B])" />
+            <button type="button" class="btn sm" id="addGdtBtn">+ Evaluate GD&amp;T Callout</button>
+          </div>
+        </div>
+        <div class="tbl-wrap" style="margin-top:10px">
+          <table class="tbl feas-tbl" id="gdtControlsTbl">
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>Symbol</th>
+                <th>Control Name</th>
+                <th>Specification</th>
+                <th>Tolerance Zone</th>
+                <th>Modifier</th>
+                <th>Datum Ref</th>
+                <th>Inspection Instrument</th>
+                <th>System Capability Assessment</th>
+                <th>Manufacturing Tolerance Achievable?</th>
+                <th>Engineer Comments</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <div class="card-h">
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">lock</span> Datum Reference Frame
+              (6-DOF Constraints)</h3>
+            <span class="badge ok" id="dofConstrainedBadge">6 / 6 DOF</span>
+          </div>
+          <div id="dofMatrix" class="dof-grid" style="margin:10px 0" hidden></div>
+          <div class="tbl-wrap">
+            <table class="tbl" id="datumChainTbl">
+              <thead>
+                <tr>
+                  <th>Datum</th>
+                  <th>Role</th>
+                  <th>Feature Type</th>
+                  <th>Constrained Axes</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="card">
+          <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">precision_manufacturing</span> Process,
+            Tooling &amp; Fixture Constraints</h3>
+          <div id="gdtProcessConstraintsBody" class="hint">Select or load a drawing to inspect per-control machine
+            capability and workholding constraints.</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6 TFC (Technical Feasibility Commitment) -->
+    <section class="screen" data-screen="6" hidden>
+      <div class="card" id="tfcHeaderSummaryCard" style="margin-bottom:18px" hidden>
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">fact_check</span> TFC &mdash; Technical
+              Feasibility Commitment</h3>
+            <p class="hint" style="margin:4px 0 0">Cross-functional commitment review rolling up Measurement
+              Feasibility, Manufacturing Feasibility, 3D Model validation, and GD&amp;T achievability. Items marked
+              <b>Pending Verification</b> are never treated as approved.
+            </p>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <span class="badge info" id="tfcSignOffBadge">Pending Verification</span>
+            <button type="button" class="btn primary sm" id="saveTfcBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">verified</span> Save TFC Commitment</button>
+            <button type="button" class="btn sm" data-go="7">Proceed to Quotation &rarr;</button>
+          </div>
+        </div>
+        <div class="stats" id="tfcSummaryStats" style="margin-top:12px"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px">
+        <h3>Technical Feasibility Commitment Checklist</h3>
+        <div class="tbl-wrap" style="margin-top:10px">
+          <table class="tbl feas-tbl" id="tfcTbl">
+            <thead>
+              <tr>
+                <th>Feasibility Gate</th>
+                <th>Verification Criteria</th>
+                <th>System Rollup &amp; Evidence</th>
+                <th>Feasibility Status</th>
+                <th>Engineer Comments</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3>Final Engineering Sign-Off</h3>
+        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:10px">
+          <div>
+            <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Commitment
+              Classification:</label>
+            <select id="tfcSignOffStatus" class="inp">
+              <option value="Pending Verification">Pending Verification</option>
+              <option value="Feasible">Feasible (All Requirements Achievable)</option>
+              <option value="Feasible with Modifications">Feasible with Modifications / Open Actions</option>
+              <option value="Not Feasible">Not Feasible</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size:12px;font-weight:600;display:block;margin-bottom:4px">Authorized Engineer
+              Name:</label>
+            <input id="tfcSignedBy" class="inp" placeholder="e.g. Muthu (Lead Manufacturing Engineer)" />
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7 QUOTATION (Multi-Format Quotation Automation Suite) -->
+    <section class="screen" data-screen="7" hidden>
+      <div id="mfqRoot" class="mfq-shell">
+        <!-- Top Sub-Navigation Bar -->
+        <div class="mfq-topbar card">
+          <div class="mfq-topbar-left">
+            <div>
+              <h3 style="margin:0"><span class="material-symbols-outlined h-ico" aria-hidden="true">request_quote</span>
+                GUIC &amp; Multi-Format Quotation Builder</h3>
+              <span class="hint" id="mfqContextHint">Create, calculate, preview, and export verified manufacturing
+                quotations in Excel &amp; PDF.</span>
+            </div>
+          </div>
+          <div class="mfq-subnav" id="mfqSubnav">
+            <button type="button" class="btn sm primary" data-mfq-view="dashboard"><span
+                class="material-symbols-outlined" aria-hidden="true">space_dashboard</span> Dashboard</button>
+            <button type="button" class="btn sm" data-mfq-view="templates"><span class="material-symbols-outlined"
+                aria-hidden="true">view_module</span> Select Format (5)</button>
+            <button type="button" class="btn sm" data-mfq-view="builder"><span class="material-symbols-outlined"
+                aria-hidden="true">edit_square</span> Quotation Builder</button>
+            <button type="button" class="btn sm" data-mfq-view="history"><span class="material-symbols-outlined"
+                aria-hidden="true">folder_open</span> Saved &amp; Drafts</button>
+            <button type="button" class="btn sm" data-mfq-view="master"><span class="material-symbols-outlined"
+                aria-hidden="true">database</span> Master Data</button>
+          </div>
+        </div>
+
+        <!-- VIEW 1: DASHBOARD -->
+        <div class="mfq-view" id="mfqViewDashboard">
+          <div class="mfq-dash-actions">
+            <button type="button" class="mfq-action-card" data-mfq-action="new">
+              <span class="mfq-action-icon"><span class="material-symbols-outlined"
+                  aria-hidden="true">add_box</span></span>
+              <strong>Create New Quotation</strong>
+              <span class="hint">Choose from 5 formats &amp; auto-calculate</span>
+            </button>
+            <button type="button" class="mfq-action-card" data-mfq-action="previous">
+              <span class="mfq-action-icon"><span class="material-symbols-outlined"
+                  aria-hidden="true">description</span></span>
+              <strong>Previous Quotations</strong>
+              <span class="hint">Search, edit, duplicate &amp; export finals</span>
+            </button>
+            <button type="button" class="mfq-action-card" data-mfq-action="drafts">
+              <span class="mfq-action-icon"><span class="material-symbols-outlined"
+                  aria-hidden="true">edit_note</span></span>
+              <strong>Saved Drafts</strong>
+              <span class="hint">Resume work-in-progress cost sheets</span>
+            </button>
+            <button type="button" class="mfq-action-card" data-mfq-action="templates">
+              <span class="mfq-action-icon"><span class="material-symbols-outlined"
+                  aria-hidden="true">table_chart</span></span>
+              <strong>Quotation Templates</strong>
+              <span class="hint">View Format 01–05 specifications</span>
+            </button>
+            <button type="button" class="mfq-action-card" data-mfq-action="master">
+              <span class="mfq-action-icon"><span class="material-symbols-outlined"
+                  aria-hidden="true">database</span></span>
+              <strong>Master Data Management</strong>
+              <span class="hint">Materials, machines, MHR, overheads &amp; bins</span>
+            </button>
+          </div>
+
+          <div class="mfq-kpi-row" id="mfqDashKpis"></div>
+          <div class="card" id="mfqDashChartCard" hidden>
+            <div class="card-h">
+              <div>
+                <h3>Active Quotation Cost Structure</h3>
+                <span class="hint">Distribution across Material, Process, Transport, Packing, Other &amp; Bought-Out
+                  Assembly</span>
+              </div>
+            </div>
+            <div id="mfqDashChart"></div>
+          </div>
+
+          <div class="card" id="mfqDashRecentCard" hidden>
+            <div class="card-h">
+              <div>
+                <h3>Recent Quotations &amp; Drafts</h3>
+                <span class="hint">Saved quotations retain their original inputs and calculations even if Master Data
+                  changes later.</span>
+              </div>
+              <div class="row" style="gap:8px">
+                <button type="button" class="btn sm" id="mfqDashSampleBtn">&#9889; Open NSK Format 01 Sample</button>
+                <button type="button" class="btn primary sm" id="mfqDashNewBtn">+ New GUIC Quotation</button>
+              </div>
+            </div>
+            <div id="mfqDashRecentList" class="tbl-wrap" style="margin-top:10px"></div>
+          </div>
+        </div>
+
+        <!-- VIEW 2: FORMAT SELECTION (5 FORMATS) -->
+        <div class="mfq-view" id="mfqViewTemplates" hidden>
+          <div class="card">
+            <div class="card-h">
+              <div>
+                <h3>Select Quotation Format (5 Templates)</h3>
+                <span class="hint">Each format has its own dedicated input configuration, verified calculation engine,
+                  live preview, Excel workbook, and PDF layout.</span>
+              </div>
+            </div>
+            <div id="mfqFormatGrid" class="mfq-format-grid" style="margin-top:14px"></div>
+          </div>
+        </div>
+
+        <!-- VIEW 3: SPLIT-SCREEN BUILDER & LIVE PREVIEW -->
+        <div class="mfq-view" id="mfqViewBuilder" hidden>
+          <div class="card mfq-builder-bar">
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <span class="badge ok" id="mfqActiveFormatBadge">Format 01: GUIC</span>
+              <span class="badge" id="mfqEditingBadge">New Quotation</span>
+              <button type="button" class="btn sm" id="mfqCopyQuoteBtn" title="Copy Quote Number"
+                hidden>&#128203;</button>
+              <button type="button" class="btn sm" id="mfqPrefillDrawingBtn"
+                title="Populate Part Name, Number, Material &amp; Size from active drawing" hidden>&#128208; Auto-fill
+                from Drawing</button>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <button type="button" class="btn sm" id="mfqSaveDraftBtn">Save Draft</button>
+              <button type="button" class="btn primary sm" id="mfqSaveFinalBtn"><span class="material-symbols-outlined"
+                  aria-hidden="true">verified</span> Save Quotation</button>
+              <div class="mfq-menu-wrap">
+                <button type="button" class="btn accent-green sm" id="mfqExportMenuBtn"><span
+                    class="material-symbols-outlined" aria-hidden="true">download</span> Download / Print
+                  &#9662;</button>
+                <div class="mfq-menu" id="mfqExportMenu" hidden>
+                  <button type="button" id="mfqExportExcelBtn">&#128202; Download Excel (.xlsx)</button>
+                  <button type="button" id="mfqExportPdfBtn">&#128196; Download PDF</button>
+                  <button type="button" id="mfqPreviewPdfBtn">&#128269; Preview PDF</button>
+                  <button type="button" id="mfqPrintPreviewBtn">&#128424; Print Worksheet</button>
+                </div>
+              </div>
+              <div class="mfq-menu-wrap">
+                <button type="button" class="btn sm" id="mfqMoreMenuBtn">&#8943; Options &#9662;</button>
+                <div class="mfq-menu" id="mfqMoreMenu" hidden>
+                  <button type="button" id="mfqLoadSampleBtn">&#128203; Load NSK Reference Sample</button>
+                  <button type="button" id="mfqDuplicateCurrentBtn" hidden>&#128209; Duplicate Quotation</button>
+                  <button type="button" id="mfqUndoBtn" disabled>&#8630; Undo Last Change</button>
+                  <button type="button" id="mfqRedoBtn" disabled>&#8631; Redo Change</button>
+                  <button type="button" id="mfqTogglePreviewBarBtn">&#128065; Minimize / Show Preview</button>
+                  <button type="button" id="mfqResetBlankBtn" style="color:var(--bad)">&#128465; Clear Form</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="mfq-sec-tabs" id="mfqFormSecTabs">
+            <button type="button" class="mfq-tab-link primary" data-sec-tab="all">All Fields</button>
+            <button type="button" class="mfq-tab-link" data-sec-tab="header">1. Part Info</button>
+            <button type="button" class="mfq-tab-link" data-sec-tab="mat">A. Material</button>
+            <button type="button" class="mfq-tab-link" data-sec-tab="proc">B. Process</button>
+            <button type="button" class="mfq-tab-link" data-sec-tab="trans">C. Transport</button>
+            <button type="button" class="mfq-tab-link" data-sec-tab="pack">D. Packing</button>
+            <button type="button" class="mfq-tab-link" data-sec-tab="other">E. Overheads</button>
+            <span id="mfqCustomSecTabsMount" class="mfq-custom-tabs-mount"></span>
+            <button type="button" class="mfq-tab-add" id="mfqAddCustomSecBtn"
+              title="Add a new cost section (Tooling, Surface Treatment, Testing, etc.)">+ Add Section</button>
+          </div>
+
+          <div class="mfq-split" id="mfqSplitLayout">
+            <!-- LEFT: SIMPLIFIED DATA-ENTRY FORM -->
+            <div class="mfq-form-col" id="mfqFormPane">
+              <div id="mfqDynamicFormPane" class="mfq-dynamic-form" hidden></div>
+              <div id="mfqFormat01Pane">
+                <!-- Header Details -->
+                <div class="card mfq-section-card" data-mfq-sec="header">
+                  <div class="mfq-sec-head">
+                    <h4>1. Part &amp; Quotation Details</h4>
+                    <span class="hint">Header metadata</span>
+                  </div>
+                  <div class="mfq-grid-2">
+                    <div>
+                      <label class="mfq-lbl">Part Name</label>
+                      <input type="text" class="inp sm" data-f1="header.part_name"
+                        placeholder="e.g. Ø83.3 ALTERNATOR PULLEY-ASSEMBLY" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Part Number</label>
+                      <input type="text" class="inp sm" data-f1="header.part_number"
+                        placeholder="e.g. I83806B4359-EXA" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Supplier / Company Name</label>
+                      <input type="text" class="inp sm" data-f1="header.supplier_name"
+                        placeholder="e.g. NSK AUTOMOTIVE" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Customer Name (for Search)</label>
+                      <input type="text" class="inp sm" data-f1="header.customer_name"
+                        placeholder="e.g. NSK AUTOMOTIVE" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">SOP</label>
+                      <input type="text" class="inp sm" data-f1="header.sop" placeholder="IMMEDIATE" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Volume / Annum</label>
+                      <input type="number" class="inp sm" min="0" step="1" data-f1="header.volume_annum" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Quotation Date</label>
+                      <input type="text" class="inp sm" data-f1="header.quotation_date" placeholder="DD.MM.YYYY" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Notes / Revision Summary</label>
+                      <input type="text" class="inp sm" data-f1="header.notes" placeholder="Optional commercial note" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Company Logo (Preview / Excel / PDF)</label>
+                      <div class="row" style="gap:6px">
+                        <select class="inp sm" id="mfqLogoSelect" data-f1="header.logo_asset_id" style="flex:1">
+                          <option value="">Auto (Default / Text)</option>
+                        </select>
+                        <button type="button" class="btn sm" id="mfqUploadLogoBtn">+ Logo</button>
+                        <input type="file" id="mfqLogoFileInp" accept="image/png,image/jpeg,image/webp" hidden />
+                      </div>
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Authorized Signature (Optional)</label>
+                      <div class="row" style="gap:6px">
+                        <select class="inp sm" id="mfqSigSelect" data-f1="header.signature_asset_id" style="flex:1">
+                          <option value="">None</option>
+                        </select>
+                        <button type="button" class="btn sm" id="mfqUploadSigBtn">+ Sign</button>
+                        <input type="file" id="mfqSigFileInp" accept="image/png,image/jpeg,image/webp" hidden />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Section A: Material Cost -->
+                <div class="card mfq-section-card" data-mfq-sec="mat">
+                  <div class="mfq-sec-head">
+                    <h4>A. Material Cost</h4>
+                    <select class="inp sm mfq-preset-sel" id="mfqMaterialPresetSel">
+                      <option value="">-- Auto-fill from Material Master --</option>
+                    </select>
+                  </div>
+                  <div class="mfq-grid-3">
+                    <div>
+                      <label class="mfq-lbl">RM Spec / Grade</label>
+                      <input type="text" class="inp sm" data-f1="material.rm_spec_grade" placeholder="EN8D" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Landed Price / kg (&#8377;)</label>
+                      <input type="number" class="inp sm" min="0" step="0.01" data-f1="material.landed_price_per_kg" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Scrap Rate / kg (&#8377;)</label>
+                      <input type="number" class="inp sm" min="0" step="0.01" data-f1="material.scrap_rate_per_kg" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Input Dia (mm)</label>
+                      <input type="number" class="inp sm" min="0" step="0.01" data-f1="material.input_dia_mm" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Input Length (mm)</label>
+                      <input type="number" class="inp sm" min="0" step="0.01" data-f1="material.input_length_mm" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Density (g/cm&sup3;)</label>
+                      <input type="number" class="inp sm" min="0.1" step="0.01"
+                        data-f1="material.material_density_g_cm3" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Finish Weight (kg)</label>
+                      <input type="number" class="inp sm" min="0" step="0.001" data-f1="material.finish_weight_kg" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Scrap Ratio (%)</label>
+                      <input type="number" class="inp sm" min="0" max="100" step="1"
+                        data-f1="material.scrap_ratio_pct" />
+                    </div>
+                    <div>
+                      <label class="mfq-lbl">Input Wt Override (kg)</label>
+                      <input type="number" class="inp sm" min="0" step="0.001"
+                        data-f1="material.input_weight_override_kg" placeholder="Auto from Dia &times; Len" />
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Section B: Process Cost -->
+                <div class="card mfq-section-card" data-mfq-sec="proc">
+                  <div class="mfq-sec-head">
+                    <h4>B. Process Cost</h4>
+                    <div class="row" style="gap:6px">
+                      <select class="inp sm mfq-preset-sel" id="mfqOpPresetSel">
+                        <option value="">+ Add from Operation Master</option>
+                      </select>
+                      <button type="button" class="btn sm primary" id="mfqAddOpBtn">+ Add Op</button>
+                    </div>
+                  </div>
+                  <div id="mfqOpsList" class="mfq-ops-list"></div>
+                </div>
+
+                <!-- Section C: Transportation Cost -->
+                <div class="card mfq-section-card" data-mfq-sec="trans">
+                  <div class="mfq-sec-head">
+                    <h4>C. Transportation Cost (Internal)</h4>
+                    <div class="row" style="gap:6px">
+                      <select class="inp sm mfq-preset-sel" id="mfqTransportPresetSel">
+                        <option value="">-- Transport Preset --</option>
+                      </select>
+                      <button type="button" class="btn sm" id="mfqCalcFuelBtn"
+                        title="Set Exp/trip = (Distance / Mileage) * Fuel Cost">Compute Fuel</button>
+                    </div>
+                  </div>
+                  <div class="mfq-grid-3">
+                    <div><label class="mfq-lbl">No. of pcs / trip</label><input type="number" class="inp sm" min="1"
+                        step="1" data-f1="transportation.no_of_pcs" /></div>
+                    <div><label class="mfq-lbl">Distance (km)</label><input type="number" class="inp sm" min="0"
+                        step="1" data-f1="transportation.distance_km" /></div>
+                    <div><label class="mfq-lbl">Mileage (km/ltr)</label><input type="number" class="inp sm" min="0.1"
+                        step="0.1" data-f1="transportation.mileage_km_per_ltr" /></div>
+                    <div><label class="mfq-lbl">Fuel Cost / ltr (&#8377;)</label><input type="number" class="inp sm"
+                        min="0" step="0.5" data-f1="transportation.fuel_cost_per_ltr" /></div>
+                    <div><label class="mfq-lbl">Exp / trip (&#8377;)</label><input type="number" class="inp sm" min="0"
+                        step="1" data-f1="transportation.exp_per_trip" /></div>
+                    <div><label class="mfq-lbl">Driver Wages (&#8377;)</label><input type="number" class="inp sm"
+                        min="0" step="1" data-f1="transportation.driver_wages" /></div>
+                    <div><label class="mfq-lbl">Depreciation Cost (&#8377;)</label><input type="number" class="inp sm"
+                        min="0" step="1" data-f1="transportation.depreciation_cost" /></div>
+                    <div><label class="mfq-lbl">Maintenance Cost (&#8377;)</label><input type="number" class="inp sm"
+                        min="0" step="1" data-f1="transportation.maintenance_cost" /></div>
+                    <div><label class="mfq-lbl">Toll Fee (&#8377;)</label><input type="number" class="inp sm" min="0"
+                        step="1" data-f1="transportation.toll_fee" /></div>
+                    <div><label class="mfq-lbl">Profit on Trip (%)</label><input type="number" class="inp sm" min="0"
+                        step="0.5" data-f1="transportation.profit_on_trip_pct" /></div>
+                  </div>
+                </div>
+
+                <!-- Section D: Packing Cost -->
+                <div class="card mfq-section-card" data-mfq-sec="pack">
+                  <div class="mfq-sec-head">
+                    <h4>D. Packing Cost (Returnable Bins)</h4>
+                    <select class="inp sm mfq-preset-sel" id="mfqPackingPresetSel">
+                      <option value="">-- Packing Preset --</option>
+                    </select>
+                  </div>
+                  <div class="mfq-grid-3">
+                    <div><label class="mfq-lbl">Bin L (mm)</label><input type="number" class="inp sm" min="1" step="1"
+                        data-f1="packing.bin_l_mm" /></div>
+                    <div><label class="mfq-lbl">Bin W (mm)</label><input type="number" class="inp sm" min="1" step="1"
+                        data-f1="packing.bin_w_mm" /></div>
+                    <div><label class="mfq-lbl">Bin H (mm)</label><input type="number" class="inp sm" min="1" step="1"
+                        data-f1="packing.bin_h_mm" /></div>
+                    <div><label class="mfq-lbl">Part L (mm)</label><input type="number" class="inp sm" min="1"
+                        step="0.1" data-f1="packing.part_l_mm" /></div>
+                    <div><label class="mfq-lbl">Part W (mm)</label><input type="number" class="inp sm" min="1"
+                        step="0.1" data-f1="packing.part_w_mm" /></div>
+                    <div><label class="mfq-lbl">Part H (mm)</label><input type="number" class="inp sm" min="1"
+                        step="0.1" data-f1="packing.part_h_mm" /></div>
+                    <div><label class="mfq-lbl">Price / Bin (&#8377;)</label><input type="number" class="inp sm" min="0"
+                        step="1" data-f1="packing.price_per_bin" /></div>
+                    <div><label class="mfq-lbl">Bins Reqd</label><input type="number" class="inp sm" min="0" step="1"
+                        data-f1="packing.bins_reqd" /></div>
+                    <div><label class="mfq-lbl">Bin Life (years)</label><input type="number" class="inp sm" min="0.5"
+                        step="0.5" data-f1="packing.assumed_bin_life_years" /></div>
+                    <div><label class="mfq-lbl">Annual Volume</label><input type="number" class="inp sm" min="1"
+                        step="1" data-f1="packing.annual_vol" /></div>
+                    <div style="grid-column:span 2;display:flex;align-items:flex-end;gap:8px;padding-bottom:4px">
+                      <label style="display:flex;align-items:center;gap:6px;font-size:12px;cursor:pointer">
+                        <input type="checkbox" data-f1-bool="packing.include_bin_amortization_in_packing" />
+                        Include Bin Cost/pc in Total Packing Cost (D)
+                      </label>
+                    </div>
+                  </div>
+                  <div style="margin-top:10px;display:flex;justify-content:space-between;align-items:center">
+                    <strong style="font-size:12px">Required Packing Items</strong>
+                    <button type="button" class="btn sm" id="mfqAddPackingItemBtn">+ Add Packing Item</button>
+                  </div>
+                  <div id="mfqPackingItemsList" class="mfq-pack-list" style="margin-top:6px"></div>
+                </div>
+
+                <!-- Section E: Other Cost & Assembly -->
+                <div class="card mfq-section-card" data-mfq-sec="other">
+                  <div class="mfq-sec-head">
+                    <h4>E. Other Cost &amp; Bought-Out Assembly</h4>
+                    <select class="inp sm mfq-preset-sel" id="mfqOverheadPresetSel">
+                      <option value="">-- Overhead Preset --</option>
+                    </select>
+                  </div>
+                  <div class="mfq-grid-3">
+                    <div><label class="mfq-lbl">ICC on RM Cost (%)</label><input type="number" class="inp sm" min="0"
+                        step="0.1" data-f1="other.icc_pct" /></div>
+                    <div><label class="mfq-lbl">Admin on RM+Proc (%)</label><input type="number" class="inp sm" min="0"
+                        step="0.1" data-f1="other.admin_pct" /></div>
+                    <div><label class="mfq-lbl">OH on Process (%)</label><input type="number" class="inp sm" min="0"
+                        step="0.1" data-f1="other.oh_pct" /></div>
+                    <div><label class="mfq-lbl">Rejection on RM+Proc (%)</label><input type="number" class="inp sm"
+                        min="0" step="0.1" data-f1="other.rejection_pct" /></div>
+                    <div><label class="mfq-lbl">Profit on RM+Proc (%)</label><input type="number" class="inp sm" min="0"
+                        step="0.1" data-f1="other.profit_pct" /></div>
+                    <div></div>
+                    <div style="grid-column:span 2"><label class="mfq-lbl">Additional Bought-Out / Assembly
+                        Label</label><input type="text" class="inp sm" data-f1="other.taper_lock_bush_label"
+                        placeholder="TAPER LOCK BUSH" /></div>
+                    <div><label class="mfq-lbl">Bought-Out Cost (&#8377;)</label><input type="number" class="inp sm"
+                        min="0" step="0.01" data-f1="other.taper_lock_bush_cost" /></div>
+                  </div>
+                </div>
+
+                <!-- Dynamic User-Added Sections (F, G, H...) -->
+                <div id="mfqCustomSectionsList" class="mfq-custom-secs-list"></div>
+              </div>
+            </div>
+
+            <!-- RIGHT: LIVE QUOTATION PREVIEW -->
+            <div class="mfq-preview-col" id="mfqPreviewCol">
+              <div class="card mfq-preview-card" id="mfqPreviewPrintArea">
+                <div class="mfq-preview-head">
+                  <span id="mfqPreviewTitle">LIVE WORKSHEET PREVIEW &mdash; FORMAT 01</span>
+                  <div class="row" style="gap:6px;align-items:center">
+                    <span class="badge ok" id="mfqLiveTotalBadge">&#8377; 0.00 / pc</span>
+                    <button type="button" class="btn sm" id="mfqExpandPreviewBtn"
+                      title="Expand preview to full width">&#10530; Expand</button>
+                    <button type="button" class="btn sm" id="mfqMinimizePreviewBtn"
+                      title="Minimize preview to give more room to the form">&minus; Minimize</button>
+                  </div>
+                </div>
+                <div class="mfq-cost-strip" id="mfqCostStrip"></div>
+                <div id="mfqLivePreviewSheet" class="mfq-sheet-wrap"></div>
+                <div id="mfqRevisionTrail" class="mfq-revisions" hidden></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- VIEW 4: PREVIOUS QUOTATIONS & DRAFTS -->
+        <div class="mfq-view" id="mfqViewHistory" hidden>
+          <div class="card">
+            <div class="card-h" style="flex-wrap:wrap;gap:10px">
+              <div>
+                <h3>Saved Quotations &amp; Drafts</h3>
+                <span class="hint">Search by customer, supplier, part number, part name, or date. Open, edit, duplicate,
+                  or export.</span>
+              </div>
+            </div>
+            <div class="mfq-filter-bar">
+              <input type="text" class="inp sm" id="mfqSearchInput"
+                placeholder="Search customer, part number, part name, or quote #..." />
+              <select class="inp sm" id="mfqStatusFilter">
+                <option value="">All Statuses</option>
+                <option value="final">Final Quotations</option>
+                <option value="draft">Saved Drafts</option>
+              </select>
+              <select class="inp sm" id="mfqFormatFilter">
+                <option value="">All Formats</option>
+                <option value="format_01">Format 01: GUIC Cost Work Sheet</option>
+                <option value="format_02">Format 02: OEM Tier-1 CBD</option>
+                <option value="format_03">Format 03: Laser &amp; Sheet Metal Fab</option>
+                <option value="format_04">Format 04: Die Casting / Forging + CNC</option>
+                <option value="format_05">Format 05: Multi-Tier Volume RFQ</option>
+              </select>
+              <input type="date" class="inp sm" id="mfqDateFrom" title="From date" />
+              <input type="date" class="inp sm" id="mfqDateTo" title="To date" />
+              <button type="button" class="btn sm primary" id="mfqRunSearchBtn">Search</button>
+            </div>
+            <div id="mfqHistoryTableWrap" class="tbl-wrap" style="margin-top:12px"></div>
+          </div>
+        </div>
+
+        <!-- VIEW 5: MASTER DATA MANAGEMENT -->
+        <div class="mfq-view" id="mfqViewMaster" hidden>
+          <div class="card">
+            <div class="card-h" style="flex-wrap:wrap;gap:10px">
+              <div>
+                <h3>Master Data Management</h3>
+                <span class="hint">Reusable materials, machines &amp; MHR rates, standard operations, overhead presets,
+                  transport &amp; packing configurations.</span>
+              </div>
+              <div class="row" style="gap:6px;flex-wrap:wrap" id="mfqMasterTabs">
+                <button type="button" class="btn sm primary" data-mcat="materials">Materials</button>
+                <button type="button" class="btn sm" data-mcat="machines">Machines (MHR)</button>
+                <button type="button" class="btn sm" data-mcat="operations">Operations</button>
+                <button type="button" class="btn sm" data-mcat="overheads">Overhead %</button>
+                <button type="button" class="btn sm" data-mcat="transport_presets">Transport</button>
+                <button type="button" class="btn sm" data-mcat="packing_presets">Packing</button>
+              </div>
+            </div>
+            <div class="mfq-master-layout" style="margin-top:14px">
+              <div id="mfqMasterTableWrap" class="tbl-wrap"></div>
+              <div class="card mfq-master-form-card" id="mfqMasterFormCard"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8 INSPECTION STATISTICS & EG-F-01 REPORT -->
+    <section class="screen" data-screen="8" hidden>
+      <!-- EG-F-01: Manufacturing, Measurement & Material Feasibility Report (Primary View on Open) -->
+      <div class="card" style="margin-bottom:18px" id="egf01Card">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">fact_check</span> Manufacturing,
+              Measurement &amp; Material Feasibility Report (EG-F-01)</h3>
+            <span class="hint">Auto-generated from drawing characteristics, tolerances, processes, gauges, notes,
+              material &amp; surface treatment.</span>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <span class="badge ok" id="egf01SummaryBadge">Ready</span>
+            <button type="button" class="btn sm" id="egf01RegenBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">refresh</span> Regenerate from Drawing</button>
+            <button type="button" class="btn primary sm" id="egf01SaveBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">save</span> Save Report</button>
+            <button type="button" class="btn sm" id="egf01PreviewPdfBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">visibility</span> Preview PDF</button>
+            <button type="button" class="btn accent-green sm" id="egf01ExcelBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">table_view</span> Export Excel (.xlsx)</button>
+            <button type="button" class="btn accent-green sm" id="egf01PdfBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">picture_as_pdf</span> Export PDF</button>
+          </div>
+        </div>
+
+        <div class="egf01-meta-bar" id="egf01MetaBar">
+          <div><label class="mfq-lbl">Supplier Name</label><input type="text" class="inp sm"
+              data-egf-hdr="supplier_name" /></div>
+          <div><label class="mfq-lbl">Part Name</label><input type="text" class="inp sm" data-egf-hdr="part_name" />
+          </div>
+          <div><label class="mfq-lbl">Part No</label><input type="text" class="inp sm" data-egf-hdr="part_no" /></div>
+          <div><label class="mfq-lbl">Rev. No / Rev. Date</label><input type="text" class="inp sm"
+              data-egf-hdr="rev_no_date" /></div>
+          <div><label class="mfq-lbl">MFR Date</label><input type="text" class="inp sm" data-egf-hdr="mfr_date" /></div>
+          <div>
+            <label class="mfq-lbl">Company Logo</label>
+            <div class="row" style="gap:6px">
+              <select class="inp sm" id="egf01LogoSel" data-egf-hdr="logo_asset_id" style="flex:1">
+                <option value="">Auto (Default)</option>
+              </select>
+              <button type="button" class="btn sm" id="egf01UploadLogoBtn">+ Logo</button>
+              <input type="file" id="egf01LogoFile" accept="image/png,image/jpeg,image/webp" hidden />
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:10px;align-items:center">
+          <button type="button" class="btn sm" id="egf01AddRowBtn">+ Add Row</button>
+          <input type="text" class="inp sm" id="egf01BulkOpInp" placeholder="Bulk Op No. (e.g. OP10)"
+            style="width:150px" />
+          <button type="button" class="btn sm" id="egf01BulkOpBtn">Apply Op No. to All Rows</button>
+          <button type="button" class="btn sm" id="egf01UploadSignGlobalBtn">+ Upload Signature Image</button>
+          <input type="file" id="egf01SignFile" accept="image/png,image/jpeg,image/webp" hidden />
+          <span style="flex:1"></span>
+          <input type="text" class="inp sm" id="egf01SearchInp" placeholder="Filter char, spec, gauge..."
+            style="width:190px" />
+          <select class="inp sm" id="egf01StatusFilter" style="width:155px">
+            <option value="all">All Rows</option>
+            <option value="issues">Only Issues (NO / N)</option>
+            <option value="notes">Notes / Material / Surf</option>
+          </select>
+        </div>
+
+        <div class="egf01-tbl-scroll">
+          <table class="egf01-tbl" id="egf01Table">
+            <thead>
+              <tr>
+                <th rowspan="3">Op no.</th>
+                <th rowspan="3">Sl / Bal</th>
+                <th colspan="8">Dimension</th>
+                <th colspan="5">Manufacturing</th>
+                <th colspan="6">Measurement</th>
+                <th rowspan="3">CBF Eng Remarks</th>
+              </tr>
+              <tr>
+                <th rowspan="2">Characteristic</th>
+                <th rowspan="2">Specification (MM)</th>
+                <th colspan="2">Tolerance</th>
+                <th rowspan="2">Location / Bal</th>
+                <th rowspan="2">Class (K/M/CC)</th>
+                <th rowspan="2">Touch Pt</th>
+                <th rowspan="2">Cp / Cpk</th>
+                <th rowspan="2">Process</th>
+                <th rowspan="2">Machine</th>
+                <th rowspan="2">Feas (Y/N)</th>
+                <th rowspan="2">Reason (if N)</th>
+                <th rowspan="2">CBF NPD</th>
+                <th rowspan="2">Checking Aids / Instrument</th>
+                <th rowspan="2">Least Count</th>
+                <th rowspan="2">Gauge No.</th>
+                <th rowspan="2">Meas (Y/N)</th>
+                <th rowspan="2">Reason (if N)</th>
+                <th rowspan="2">CBF Quality</th>
+              </tr>
+              <tr>
+                <th>Lower (-)</th>
+                <th>Upper (+)</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+
+        <div class="egf01-sign-grid" id="egf01SignGrid"></div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">analytics</span> Inspection Statistics
+              &amp; Quality Analytics</h3>
+            <span class="hint">Live statistical rollup across drawing parameters, GD&amp;T controls, metrology
+              instruments, feasibility approvals, and 3D validation.</span>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <button type="button" class="btn sm" id="refreshStatsBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">refresh</span> Refresh Statistics</button>
+            <button type="button" class="btn primary sm" data-go="9">Inspection Work Standard &rarr;</button>
+          </div>
+        </div>
+        <div class="stats" id="inspStatsKpis" style="margin-top:14px"></div>
+      </div>
+
+      <div class="grid2">
+        <div class="card">
+          <h3>Feasibility Verification Breakdown</h3>
+          <div class="tbl-wrap" style="margin-top:10px">
+            <table class="tbl" id="inspStatsFeasTbl">
+              <thead>
+                <tr>
+                  <th>Study Domain</th>
+                  <th>Yes</th>
+                  <th>No</th>
+                  <th>Pending Verification</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <h3 style="margin-top:18px">Parameters by Category</h3>
+          <div class="tbl-wrap" style="margin-top:10px">
+            <table class="tbl" id="inspStatsCategoryTbl">
+              <thead>
+                <tr>
+                  <th>Category</th>
+                  <th>Count</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>Metrology Instrument Allocation</h3>
+          <div class="tbl-wrap" style="margin-top:10px">
+            <table class="tbl" id="inspStatsInstrumentTbl">
+              <thead>
+                <tr>
+                  <th>Inspection Instrument / Gauge</th>
+                  <th>Characteristics</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+          <h3 style="margin-top:18px">Balloon &amp; Extraction Source Breakdown</h3>
+          <div class="tbl-wrap" style="margin-top:10px">
+            <table class="tbl" id="inspStatsSourceTbl">
+              <thead>
+                <tr>
+                  <th>Source</th>
+                  <th>Count</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 9 INSPECTION WORK STANDARD (+ Control Plan, Export Deliverables & CAD Files) -->
+    <section class="screen" data-screen="9" hidden>
+      <div class="card" style="margin-bottom:18px">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">assignment_turned_in</span> Shop-Floor
+              Inspection Work Standard (Control Plan)</h3>
+            <p class="hint" style="margin:4px 0 0">Standardized inspection plan pairing immutable original drawing
+              specifications with measurement instruments, sampling frequencies, reaction plans, and quality engineer
+              approvals.</p>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <span class="badge info" id="iwsStatusBadge">Ready</span>
+            <button type="button" class="btn primary sm" id="saveIwsBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">check</span> Save Work Standard Decisions</button>
+            <button type="button" class="btn sm" id="printIwsBtn"><span class="material-symbols-outlined"
+                aria-hidden="true">print</span> Print Work Standard</button>
+          </div>
+        </div>
+
+        <div class="tbl-wrap" style="margin-top:12px">
+          <table class="tbl feas-tbl" id="iwsTbl">
+            <thead>
+              <tr>
+                <th>Balloon #</th>
+                <th>Parameter</th>
+                <th>Parameter Description</th>
+                <th>Specification</th>
+                <th>Class</th>
+                <th>Measurement System</th>
+                <th>Sample Size &amp; Frequency</th>
+                <th>Reaction Plan</th>
+                <th>Feasibility Status</th>
+                <th>Engineer Comments</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:18px">
+        <div class="card-h" style="flex-wrap:wrap;gap:10px">
+          <div>
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">inventory_2</span> Inspection Report
+              Deliverables &amp; Complete CAD Exports</h3>
+            <p class="hint" style="margin:4px 0 0">Download generated Bill of Characteristics Excel, Inspection PDF,
+              JSON, multi-view 3D CAD Inspection Report, and CAD solid files (STEP / STL / GLB / OBJ / DXF).</p>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <span class="badge info" id="inspExportStatusBadge">Ready</span>
+            <a class="btn primary sm" id="dlInspXlsxBtn" href="#" download>&#128202; Download Excel (.xlsx)</a>
+            <a class="btn accent-green sm" id="dlInspPdfBtn" href="#" download>&#128462; Download Inspection PDF</a>
+            <a class="btn sm" id="dlInspPrintablePdfBtn" href="#" download>&#128424; Shop-Floor Print (.pdf)</a>
+            <a class="btn sm" id="dlInspPrintableBtn" href="#" download>&#128444; Shop-Floor Print (.png)</a>
+            <a class="btn sm" id="dlInspJsonBtn" href="#" download>{ } JSON</a>
+            <button class="btn primary sm" id="dlReportImgBtn2">&#128247; Complete Report (.PNG)</button>
+            <button class="btn accent-green sm" id="printReportBtn2">&#128462; Complete Report (PDF)</button>
+          </div>
+        </div>
+      </div>
+      <div class="exports" id="exports"></div>
+      <p class="hint">STEP (.step) opens in SolidWorks, AutoCAD, Fusion 360, FreeCAD. STL (.stl) is ready for 3D
+        printing. GLB/OBJ are for 3D viewers.</p>
+    </section>
+
+    <!-- UTILITY DRAWER / SCREEN: NANVI AI ASSISTANT (13-AGENT LANGGRAPH ORCHESTRATOR) -->
+    <section class="screen" data-screen="assistant" hidden>
+      <div class="assistant-workspace-grid" id="assistantWorkspaceGrid">
+        <!-- LEFT: NANVI AI ASSISTANT CHAT -->
+        <div class="chat-container">
+          <div class="chat-header">
+            <div class="chat-header-info">
+              <div class="chat-bot-icon"><span class="material-symbols-outlined" aria-hidden="true">psychology</span>
+              </div>
+              <div>
+                <h4>Nanvi AI Assistant</h4>
+                <p>Conversational Manufacturing AI &middot; 13-Agent LangGraph Orchestrator</p>
+              </div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <span class="badge ok" id="assistantProjectBadge" title="Current Conversation Context"><span
+                  class="pulse-dot"></span> General Chat Mode</span>
+              <span class="badge info" id="assistantEngineBadge"
+                title="Execution Engine &amp; Persistence Mode">LangGraph &middot; Local SQLite</span>
+              <button type="button" class="btn sm" id="clearChatBtn" title="Clear assistant conversation history"><span
+                  class="material-symbols-outlined" aria-hidden="true">delete</span> Clear</button>
+            </div>
+          </div>
+
+          <div id="chatLog" class="chat-log"></div>
+
+          <div class="chat-sug-section minimized" id="chatSuggestionsSection">
+            <div class="chat-sug-bar" id="chatSugBar" title="Click to show or minimize quick suggestion prompts">
+              <span class="chat-sug-title">&#128161; Quick Prompts <span class="chat-sug-count">(10)</span></span>
+              <button type="button" class="btn sm chat-sug-toggle-btn" id="toggleChatSugBtn" aria-expanded="false"
+                aria-controls="chatSuggestions" title="Expand quick suggestion prompts">&#9662; Expand</button>
+            </div>
+            <div class="chat-sug-wrap" id="chatSuggestions" hidden>
+              <button type="button" class="chat-sug">&#128208; Show all dimensions</button>
+              <button type="button" class="chat-sug">&#128371; What is the diameter of this hole?</button>
+              <button type="button" class="chat-sug">&#129514; What is the material?</button>
+              <button type="button" class="chat-sug">&#128207; What tolerance standard?</button>
+              <button type="button" class="chat-sug">&#128203; Show me the inspection report</button>
+              <button type="button" class="chat-sug">&#128176; Show the quotation</button>
+              <button type="button" class="chat-sug">&#128260; Compare the old and new quotation</button>
+              <button type="button" class="chat-sug">&#9881; Can this part be CNC machined?</button>
+              <button type="button" class="chat-sug">&#9998; Change the batch quantity to 500</button>
+              <button type="button" class="chat-sug">&#128181; Change the material price to ₹120 per kg</button>
+            </div>
+          </div>
+
+          <div class="chat-input-bar">
+            <div class="chat-input-pill">
+              <span class="chat-input-icon"><span class="material-symbols-outlined"
+                  aria-hidden="true">edit_note</span></span>
+              <input id="chatInput" type="text"
+                placeholder="Message Nanvi AI Assistant (general chat, engineering Q&amp;A, drawing data, or reports)..."
+                style="flex:1" />
+            </div>
+            <button type="button" class="btn primary chat-send-btn" id="chatSendBtn"><span
+                class="material-symbols-outlined" aria-hidden="true">arrow_upward</span> Ask Assistant</button>
+          </div>
+        </div>
+
+        <!-- RIGHT: LIVE 13-AGENT LANGGRAPH EXECUTION ANIMATION PANEL -->
+        <div class="card agent-orch-panel" id="agentPipelineCard">
+          <div class="agent-orch-header">
+            <div class="agent-orch-title-wrap">
+              <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">hub</span> Live 13-Agent LangGraph
+                Pipeline</h3>
+              <p class="hint agent-orch-sub">Real-time wave execution &amp; dependency events. Click any agent to
+                inspect output &amp; evidence.</p>
+            </div>
+            <div class="row agent-orch-controls" style="gap:6px;flex-wrap:nowrap">
+              <span class="badge" id="orchWaveBadge">IDLE</span>
+              <button type="button" class="btn sm" id="minimizeOrchBtn"
+                title="Minimize pipeline panel for full-width chat view">&#8722; Minimize</button>
+              <button type="button" class="btn sm" id="expandOrchBtn"
+                title="Expand or collapse orchestration panel">&#10530; Expand</button>
+            </div>
+          </div>
+
+          <!-- Wave Progress Bar -->
+          <div class="orch-progress-wrap">
+            <div class="orch-progress-meta">
+              <span id="orchProgressText">Ready &mdash; 13 Specialist Agents Standing By</span>
+              <span id="orchElapsedText">0 ms</span>
+            </div>
+            <div class="orch-progress-track">
+              <div class="orch-progress-fill" id="orchProgressBar" style="width:0%"></div>
+            </div>
+          </div>
+
+          <!-- Live LangGraph SVG Network -->
+          <div class="orch-svg-wrap">
+            <svg id="orchSvg" viewBox="0 0 460 510" role="img"
+              aria-label="13-Agent LangGraph Orchestration Network"></svg>
+          </div>
+
+          <!-- 13 Specialist Agent Activity Cards -->
+          <div class="agent-cards-title">SPECIALIST AGENT ACTIVITY (WAITING &rarr; RUNNING &rarr; COMPLETED)</div>
+          <div class="agent-cards-grid" id="agentCardsGrid"></div>
+
+          <div class="orch-legend">
+            <span><i class="lg-dot idle"></i>Idle</span>
+            <span><i class="lg-dot waiting"></i>Waiting</span>
+            <span><i class="lg-dot running"></i>Running</span>
+            <span><i class="lg-dot completed"></i>Completed</span>
+            <span><i class="lg-dot failed"></i>Failed / Review</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Agent Result & Evidence Inspector Modal -->
+      <div class="agent-modal-backdrop" id="agentInspectorModal" hidden>
+        <div class="agent-modal-card">
+          <div class="card-h">
+            <h3 id="agentModalTitle">Specialist Agent Detail</h3>
+            <button class="btn sm" id="agentModalCloseBtn">&times; Close</button>
+          </div>
+          <div id="agentModalBody" class="agent-modal-body"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ADMIN / USER PROVISIONING / ACTIVITY LOG CONSOLE -->
+    <section class="screen" data-screen="admin" hidden>
+      <div class="card adm-header-card">
+        <div class="adm-hero-bar">
+          <div>
+            <div class="adm-hero-eyebrow" id="admHeroEyebrow">ENTERPRISE GOVERNANCE</div>
+            <h2 id="admMainHeading"><span class="material-symbols-outlined h-ico" aria-hidden="true">admin_panel_settings</span>
+              Admin Panel &mdash; Users, Credentials &amp; Activity Log</h2>
+            <p class="hint" id="admHeroDesc" style="margin:3px 0 0">Manage isolated employee workspaces, provision Tier 1&ndash;4 or Admin logins with automatic background email delivery, and audit top-to-bottom user activity.</p>
+          </div>
+          <div class="row" style="gap:8px;align-items:center">
+            <button type="button" class="btn sm" id="admRefreshBtn">&#8635; Refresh</button>
+          </div>
+        </div>
+
+        <div class="adm-kpi-grid">
+          <div class="adm-kpi-card"><span class="adm-kpi-ico material-symbols-outlined" aria-hidden="true">group</span><div><b id="admTotalUsers">0</b><span>Accounts</span></div></div>
+          <div class="adm-kpi-card"><span class="adm-kpi-ico kpi-ok material-symbols-outlined" aria-hidden="true">verified_user</span><div><b id="admActiveUsers">0</b><span>Active Users</span></div></div>
+          <div class="adm-kpi-card"><span class="adm-kpi-ico kpi-warn material-symbols-outlined" aria-hidden="true">block</span><div><b id="admRevokedUsers">0</b><span>Revoked</span></div></div>
+          <div class="adm-kpi-card"><span class="adm-kpi-ico kpi-info material-symbols-outlined" aria-hidden="true">history</span><div><b id="admLogCountKpi">0</b><span>Logs Shown</span></div></div>
+        </div>
+
+        <!-- Clean Sub-Navigation Tabs -->
+        <div class="adm-tabs" id="admSubTabs" role="tablist">
+          <button type="button" class="adm-tab on" data-adm-tab="users" id="admTabBtnUsers">
+            <span class="material-symbols-outlined" aria-hidden="true">manage_accounts</span> Users Directory
+          </button>
+          <button type="button" class="adm-tab" data-adm-tab="create" id="admTabBtnCreate">
+            <span class="material-symbols-outlined" aria-hidden="true">person_add</span> Create &amp; Email Password
+          </button>
+          <button type="button" class="adm-tab" data-adm-tab="logs" id="admTabBtnLogs">
+            <span class="material-symbols-outlined" aria-hidden="true">table_view</span> Activity Log (Excel)
+          </button>
+          <button type="button" class="adm-tab" data-adm-tab="matrix" id="admTabBtnMatrix">
+            <span class="material-symbols-outlined" aria-hidden="true">verified_user</span> Tier Access Matrix
+          </button>
+        </div>
+      </div>
+
+      <!-- TAB 1: USERS DIRECTORY (ADMIN ONLY) -->
+      <div class="adm-tab-pane" data-adm-pane="users">
+        <div class="card">
+          <div class="card-h">
+            <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">manage_accounts</span>
+              User Accounts, Role Upgrades, Revocation &amp; Workspaces</h3>
+            <div class="row" style="gap:8px">
+              <input type="text" class="inp sm" id="admUserSearch" placeholder="Search name, email, username..." style="min-width:220px" />
+              <select class="inp sm" id="admRoleFilter">
+                <option value="">All Roles / Tiers</option>
+                <option value="Admin">Admin</option>
+                <option value="Tier 4">Tier 4</option>
+                <option value="Tier 3">Tier 3</option>
+                <option value="Tier 2">Tier 2</option>
+                <option value="Tier 1">Tier 1</option>
+              </select>
+            </div>
+          </div>
+          <div class="adm-table-wrap">
+            <table class="tbl adm-users-tbl" id="admUsersTbl">
+              <thead>
+                <tr>
+                  <th>Employee &amp; Workspace</th>
+                  <th>Role / Tier Upgrade</th>
+                  <th>Status</th>
+                  <th>Workspace Data</th>
+                  <th>Actions</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: CREATE USER & PASSWORD MANAGEMENT (ADMIN, TIER 1, TIER 2) -->
+      <div class="adm-tab-pane" data-adm-pane="create" hidden>
+        <div class="adm-top-grid">
+          <div class="card">
+            <div class="card-h">
+              <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">person_add</span>
+                Create Account &amp; Send Email Credentials</h3>
+            </div>
+            <form id="admCreateUserForm" autocomplete="off">
+              <div class="adm-form-grid">
+                <div>
+                  <label class="mfq-lbl" for="admFullName">Full Name *</label>
+                  <input type="text" class="inp sm" id="admFullName" placeholder="e.g. Priya Sharma" required />
+                </div>
+                <div>
+                  <label class="mfq-lbl" for="admEmail">Employee Email *</label>
+                  <input type="email" class="inp sm" id="admEmail" placeholder="e.g. priya@company.com" required />
+                </div>
+                <div>
+                  <label class="mfq-lbl" for="admUsername">User ID / Username (optional)</label>
+                  <input type="text" class="inp sm" id="admUsername" placeholder="Auto-generated if blank" />
+                </div>
+                <div>
+                  <label class="mfq-lbl" for="admCompany">Company / Department</label>
+                  <input type="text" class="inp sm" id="admCompany" value="Nanvi Engineering" />
+                </div>
+                <div>
+                  <label class="mfq-lbl" for="admRole">Assign Role / Tier</label>
+                  <select class="inp sm" id="admRole">
+                    <option value="Tier 1">Tier 1 &mdash; Viewer + Provisioning + Log</option>
+                    <option value="Tier 2">Tier 2 &mdash; Inspector + Provisioning</option>
+                    <option value="Tier 3">Tier 3 &mdash; Mfg &amp; GD&amp;T Engineer</option>
+                    <option value="Tier 4">Tier 4 &mdash; Senior Engineer &amp; Quotation</option>
+                    <option value="Admin" id="admRoleAdminOpt">Admin &mdash; Full Access + Admin Panel</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="mfq-lbl" for="admUnit">Preferred Unit</label>
+                  <select class="inp sm" id="admUnit">
+                    <option value="mm">mm (ISO)</option>
+                    <option value="in">in (ASME)</option>
+                    <option value="cm">cm</option>
+                  </select>
+                </div>
+              </div>
+
+              <div style="margin-top:12px">
+                <label class="mfq-lbl" for="admPassword">Initial Password (leave blank to auto-generate)</label>
+                <div class="row" style="gap:8px;flex-wrap:nowrap">
+                  <input type="text" class="inp sm" id="admPassword" placeholder="Auto-generated strong password if blank" style="flex:1" />
+                  <button type="button" class="btn sm" id="admGenPwBtn">&#9889; Generate</button>
+                </div>
+              </div>
+
+              <div class="adm-checks">
+                <label><input type="checkbox" id="admSendEmail" checked /> Automatically email User ID &amp; Password to registered employee email</label>
+                <label><input type="checkbox" id="admMustChangePw" /> Require password change on first login</label>
+              </div>
+
+              <div class="row" style="margin-top:14px;justify-content:flex-end;gap:8px">
+                <button type="submit" class="btn primary sm" id="admCreateSubmitBtn">Create Account &amp; Dispatch Email</button>
+              </div>
+            </form>
+            <div id="admCreateResult" class="adm-result-banner" hidden></div>
+          </div>
+
+          <!-- QUICK PASSWORD RESET DIRECTORY (FOR ADMIN, TIER 1 & TIER 2) -->
+          <div class="card">
+            <div class="card-h">
+              <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">key</span>
+                Employee Credentials &amp; Password Reset</h3>
+              <input type="text" class="inp sm" id="admPwResetSearch" placeholder="Filter employee..." style="max-width:190px" />
+            </div>
+            <p class="hint" style="margin:0 0 10px">Reset an employee&rsquo;s password and automatically email new credentials to their registered email address.</p>
+            <div class="adm-table-wrap" style="max-height:360px;overflow-y:auto">
+              <table class="tbl adm-pw-tbl" id="admPwResetTbl">
+                <thead>
+                  <tr>
+                    <th>User ID / Email</th>
+                    <th>Role</th>
+                    <th>Status</th>
+                    <th>Password</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 3: EXCEL-STYLE ACTIVITY LOG (ADMIN & TIER 1) -->
+      <div class="adm-tab-pane" data-adm-pane="logs" hidden>
+        <div class="card adm-log-card">
+          <div class="adm-log-toolbar">
+            <div>
+              <h3 style="margin:0"><span class="material-symbols-outlined h-ico" aria-hidden="true">table_view</span>
+                System Activity Log &mdash; Excel View (Newest Top to Bottom)</h3>
+              <p class="hint" style="margin:2px 0 0">Select a date from the dropdown to inspect every user&rsquo;s uploads, builds, quotations, logins, and results. <b>Click any row</b> to view its complete payload.</p>
+            </div>
+            <div class="adm-log-filters">
+              <div class="adm-filter-ctl">
+                <label class="mfq-lbl" for="logDateSelect">Date</label>
+                <select class="inp sm" id="logDateSelect">
+                  <option value="all">All Dates</option>
+                </select>
+              </div>
+              <div class="adm-filter-ctl">
+                <label class="mfq-lbl" for="logUserSelect">User ID</label>
+                <select class="inp sm" id="logUserSelect">
+                  <option value="">All Users</option>
+                </select>
+              </div>
+              <div class="adm-filter-ctl">
+                <label class="mfq-lbl" for="logCatSelect">Module</label>
+                <select class="inp sm" id="logCatSelect">
+                  <option value="">All Modules</option>
+                  <option value="Drawing">Drawing</option>
+                  <option value="3D CAD">3D CAD</option>
+                  <option value="Inspection">Inspection</option>
+                  <option value="Quotation">Quotation</option>
+                  <option value="Quality">Quality</option>
+                  <option value="AI Assistant">AI Assistant</option>
+                  <option value="Auth">Auth</option>
+                  <option value="Admin">Admin</option>
+                </select>
+              </div>
+              <div class="adm-filter-ctl" style="flex:1;min-width:170px">
+                <label class="mfq-lbl" for="logSearchInput">Search</label>
+                <input type="text" class="inp sm" id="logSearchInput" placeholder="Filter file, action, user ID..." />
+              </div>
+              <div class="adm-filter-ctl" style="align-self:flex-end">
+                <button type="button" class="btn sm" id="logRefreshBtn">&#8635; Refresh</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="adm-excel-wrap">
+            <table class="adm-excel-tbl" id="admLogExcelTbl">
+              <thead>
+                <tr>
+                  <th class="xl-idx">#</th>
+                  <th>Date &amp; Time</th>
+                  <th>User ID</th>
+                  <th>Role</th>
+                  <th>Category</th>
+                  <th>Action</th>
+                  <th>File / Reference</th>
+                  <th>Result Summary</th>
+                  <th>Status</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 4: TIER ACCESS MATRIX (ADMIN ONLY, EDITABLE) -->
+      <div class="adm-tab-pane" data-adm-pane="matrix" hidden>
+        <div class="card">
+          <div class="card-h">
+            <div>
+              <h3><span class="material-symbols-outlined h-ico" aria-hidden="true">verified_user</span>
+                Role &amp; Tier Permissions Matrix (Editable)</h3>
+              <p class="hint" style="margin:2px 0 0">Customize any role&rsquo;s display name, subtitle, allowed workspace steps, and provisioning/log access. Saving updates the Sign In role dropdown and permissions immediately.</p>
+            </div>
+            <button type="button" class="btn sm" id="admRolesResetBtn">Reset Defaults</button>
+          </div>
+          <div class="adm-matrix-grid" id="admRoleMatrixGrid"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- GLOBAL UX MODALS: Command Palette, Confirmation Dialog, In-App PDF Viewer -->
+  <div id="nanviCmdModal" class="ux-modal-backdrop" hidden>
+    <div class="ux-modal-card cmd-card">
+      <div class="cmd-head">
+        <input type="text" id="nanviCmdInput" class="cmd-input"
+          placeholder="Type a module, quotation view, or action... (Esc to close)" autocomplete="off" />
+        <button type="button" class="btn sm" id="nanviCmdCloseBtn">&times;</button>
+      </div>
+      <div id="nanviCmdList" class="cmd-list"></div>
+    </div>
+  </div>
+
+  <div id="nanviConfirmModal" class="ux-modal-backdrop" hidden>
+    <div class="ux-modal-card confirm-card">
+      <div class="card-h">
+        <h3 id="nanviConfirmTitle">Confirm Action</h3>
+        <button type="button" class="btn sm" id="nanviConfirmCloseBtn">&times;</button>
+      </div>
+      <p id="nanviConfirmMsg" style="margin:6px 0 16px;color:var(--txt-secondary)"></p>
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button type="button" class="btn sm" id="nanviConfirmCancelBtn">Cancel</button>
+        <button type="button" class="btn sm primary" id="nanviConfirmOkBtn">Confirm</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="nanviPdfModal" class="ux-modal-backdrop" hidden>
+    <div class="ux-modal-card pdf-card">
+      <div class="card-h">
+        <h3 id="nanviPdfModalTitle">PDF Document Preview</h3>
+        <div class="row" style="gap:8px">
+          <a id="nanviPdfDownloadLink" class="btn accent-green sm" href="#" download="document.pdf"
+            style="text-decoration:none">&#128196; Download PDF</a>
+          <button type="button" class="btn sm" id="nanviPdfCloseBtn">&times; Close</button>
+        </div>
+      </div>
+      <iframe id="nanviPdfFrame" class="pdf-preview-frame" title="PDF Preview"></iframe>
+    </div>
+  </div>
+
+  <!-- Add Custom Quotation Section Modal -->
+  <div id="mfqNewSecModal" class="ux-modal-backdrop" hidden>
+    <div class="ux-modal-card confirm-card" style="max-width:480px">
+      <div class="card-h">
+        <h3>Add New Quotation Section</h3>
+        <button type="button" class="btn sm" id="mfqNewSecCloseBtn">&times;</button>
+      </div>
+      <p class="hint" style="margin:0 0 10px">Add a custom cost group (e.g., Tooling, Surface Treatment, Testing) — it
+        appears as a new tab, updates live totals, and exports to Excel &amp; PDF.</p>
+      <div style="margin-bottom:10px">
+        <label class="mfq-lbl">Quick Templates (Optional)</label>
+        <div class="mfq-preset-chips">
+          <button type="button" class="mfq-chip-btn" data-csec-preset="tooling">Tooling &amp; Fixtures</button>
+          <button type="button" class="mfq-chip-btn" data-csec-preset="surface">Surface Treatment / Coating</button>
+          <button type="button" class="mfq-chip-btn" data-csec-preset="heat">Heat Treatment</button>
+          <button type="button" class="mfq-chip-btn" data-csec-preset="testing">Testing &amp; Inspection</button>
+          <button type="button" class="mfq-chip-btn" data-csec-preset="boughtout">Child / Bought-Out Parts</button>
+          <button type="button" class="mfq-chip-btn" data-csec-preset="blank">Blank Section</button>
+        </div>
+      </div>
+      <div style="margin-bottom:14px">
+        <label class="mfq-lbl" for="mfqNewSecTitleInp">Section Name</label>
+        <input type="text" class="inp sm" id="mfqNewSecTitleInp"
+          placeholder="e.g. Tooling &amp; Fixtures, Heat Treatment, Export Charges" />
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px">
+        <button type="button" class="btn sm" id="mfqNewSecCancelBtn">Cancel</button>
+        <button type="button" class="btn sm primary" id="mfqNewSecCreateBtn">+ Add Section</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Admin Edit User Modal -->
+  <div id="admEditModal" class="ux-modal-backdrop" hidden>
+    <div class="ux-modal-card confirm-card" style="max-width:520px">
+      <div class="card-h">
+        <h3>Edit User &amp; Tier Permissions</h3>
+        <button type="button" class="btn sm" id="admEditCloseBtn">&times;</button>
+      </div>
+      <form id="admEditForm" autocomplete="off">
+        <input type="hidden" id="admEditUid" />
+        <div class="adm-form-grid">
+          <div>
+            <label class="mfq-lbl" for="admEditFullName">Full Name</label>
+            <input type="text" class="inp sm" id="admEditFullName" required />
+          </div>
+          <div>
+            <label class="mfq-lbl" for="admEditEmail">Work Email</label>
+            <input type="email" class="inp sm" id="admEditEmail" required />
+          </div>
+          <div>
+            <label class="mfq-lbl" for="admEditCompany">Company / Org</label>
+            <input type="text" class="inp sm" id="admEditCompany" />
+          </div>
+          <div>
+            <label class="mfq-lbl" for="admEditRole">Role / Tier</label>
+            <select class="inp sm" id="admEditRole">
+              <option value="Tier 1">Tier 1 &mdash; Viewer &amp; Drawing Ballooning</option>
+              <option value="Tier 2">Tier 2 &mdash; CAD &amp; Quality Inspector</option>
+              <option value="Tier 3">Tier 3 &mdash; Mfg &amp; GD&amp;T Engineer</option>
+              <option value="Tier 4">Tier 4 &mdash; Senior Engineer &amp; Quotation</option>
+              <option value="Admin">Admin &mdash; Full Access</option>
+            </select>
+          </div>
+          <div>
+            <label class="mfq-lbl" for="admEditUnit">Preferred Unit</label>
+            <select class="inp sm" id="admEditUnit">
+              <option value="mm">mm (ISO)</option>
+              <option value="in">in (ASME)</option>
+              <option value="cm">cm</option>
+            </select>
+          </div>
+          <div>
+            <label class="mfq-lbl" for="admEditActive">Account Status</label>
+            <select class="inp sm" id="admEditActive">
+              <option value="true">Active</option>
+              <option value="false">Revoked / Suspended</option>
+            </select>
+          </div>
+        </div>
+        <div style="margin-top:10px">
+          <label class="mfq-lbl" for="admEditRevokeReason">Revocation / Audit Note (optional)</label>
+          <input type="text" class="inp sm" id="admEditRevokeReason" placeholder="Reason if revoking access..." />
+        </div>
+        <div class="adm-checks">
+          <label><input type="checkbox" id="admEditMustChangePw" /> Force password change on next login</label>
+        </div>
+        <div class="row" style="justify-content:flex-end;gap:8px;margin-top:14px">
+          <button type="button" class="btn sm" id="admEditCancelBtn">Cancel</button>
+          <button type="submit" class="btn sm primary" id="admEditSaveBtn">Save User Changes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Activity Log Full Detail Modal -->
+  <div id="admLogDetailModal" class="ux-modal-backdrop" hidden>
+    <div class="ux-modal-card confirm-card adm-log-detail-modal">
+      <div class="card-h">
+        <h3 id="admLogDetailTitle">Activity Record Details</h3>
+        <div class="row" style="gap:8px">
+          <button type="button" class="btn sm" id="admLogCopyBtn">Copy JSON</button>
+          <button type="button" class="btn sm" id="admLogDetailCloseBtn">&times; Close</button>
+        </div>
+      </div>
+      <div id="admLogDetailBody" class="adm-log-detail-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js?v=3.3.0"></script>
+</body>
+
+</html>

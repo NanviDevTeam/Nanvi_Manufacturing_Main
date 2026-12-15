@@ -1,0 +1,83 @@
+{
+  "drawing_file": "example_machined_spacer_001.pdf",
+  "md5": "00000000000000000000000000000000",
+  "family": "example",
+  "page_size_pt": [1683.78, 1190.55],
+  "unit": "mm",
+  "part_class": "machined_spacer",
+  "balloons": [
+    {
+      "balloon_number": 1,
+      "classification": "KEY",
+      "kind": "diameter",
+      "text_raw": "Ø24±0.2",
+      "text_normalized": "Ø24±0.2",
+      "bbox_pt": [180.0, 315.0, 64.0, 22.0],
+      "parsed": {
+        "qty": 1,
+        "nominal": 24.0,
+        "tol_plus": 0.2,
+        "tol_minus": -0.2,
+        "unit": "mm",
+        "gdt": null
+      },
+      "source": "auto"
+    },
+    {
+      "balloon_number": 2,
+      "classification": "SC",
+      "kind": "gdt",
+      "text_raw": "⊥ Ø0.1 M B",
+      "text_normalized": "⊥ Ø0.1 (M) B",
+      "bbox_pt": [420.0, 210.0, 95.0, 24.0],
+      "parsed": {
+        "qty": 1,
+        "nominal": 0.1,
+        "tol_plus": null,
+        "tol_minus": null,
+        "unit": "mm",
+        "gdt": {
+          "symbol": "⊥",
+          "value": 0.1,
+          "datums": ["B"],
+          "modifiers": ["M"]
+        }
+      },
+      "source": "auto"
+    },
+    {
+      "balloon_number": 3,
+      "classification": null,
+      "kind": "chamfer",
+      "text_raw": "2x 45°",
+      "text_normalized": "2x 45°",
+      "bbox_pt": [540.0, 410.0, 48.0, 18.0],
+      "parsed": {
+        "qty": 1,
+        "nominal": 2.0,
+        "tol_plus": null,
+        "tol_minus": null,
+        "unit": "mm",
+        "gdt": null
+      },
+      "source": "auto"
+    },
+    {
+      "balloon_number": 4,
+      "classification": "CC",
+      "kind": "note",
+      "text_raw": "NO BURRS OR SHARP EDGES",
+      "text_normalized": "NO BURRS OR SHARP EDGES",
+      "bbox_pt": [1050.0, 920.0, 185.0, 16.0],
+      "parsed": {
+        "qty": null,
+        "nominal": null,
+        "tol_plus": null,
+        "tol_minus": null,
+        "unit": null,
+        "gdt": null
+      },
+      "source": "auto"
+    }
+  ]
+}

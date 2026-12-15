@@ -1,0 +1,15 @@
+# Prevent proprietary trained weights or internal training caches from ever entering the Space container
+*.pt
+*.pth
+*.onnx
+*.bin
+*.engine
+models/*.pt
+models/*.pth
+models/*.onnx
+!models/README.txt
+training/
+tests/ground_truth/
+data/
+.env
+.env.*

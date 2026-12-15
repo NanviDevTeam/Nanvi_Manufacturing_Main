@@ -1,0 +1,10 @@
+linear_dim
+diameter_dim
+radius_dim
+angle_dim
+chamfer_dim
+gdt_frame
+datum_label
+balloon
+surface_finish
+note

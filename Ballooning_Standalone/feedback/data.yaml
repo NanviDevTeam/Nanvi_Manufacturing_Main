@@ -1,0 +1,15 @@
+path: .
+train: images
+val: images
+nc: 10
+names:
+  0: linear_dim
+  1: diameter_dim
+  2: radius_dim
+  3: angle_dim
+  4: chamfer_dim
+  5: gdt_frame
+  6: datum_label
+  7: balloon
+  8: surface_finish
+  9: note

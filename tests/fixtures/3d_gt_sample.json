@@ -1,0 +1,51 @@
+[
+  {
+    "name": "stepped_grooved_pulley",
+    "ground_truth_tree": {
+      "part_class": "TURNED",
+      "unit": "mm",
+      "features": [
+        {
+          "type": "outer_cylinder",
+          "diameter": 72.4,
+          "length": 25.5,
+          "supporting_dims": ["dim_od", "dim_len"]
+        },
+        {
+          "type": "through_hole",
+          "diameter": 17.0,
+          "supporting_dims": ["dim_bore"]
+        },
+        {
+          "type": "groove_pattern",
+          "count": 6,
+          "pitch": 3.56,
+          "angle": 40.0,
+          "supporting_dims": ["dim_pitch", "dim_angle"]
+        }
+      ]
+    }
+  },
+  {
+    "name": "mounting_plate_4_holes",
+    "ground_truth_tree": {
+      "part_class": "PRISMATIC",
+      "unit": "mm",
+      "features": [
+        {
+          "type": "base_block",
+          "length": 120.0,
+          "width": 80.0,
+          "thickness": 10.0,
+          "supporting_dims": ["dim_l", "dim_w", "dim_t"]
+        },
+        {
+          "type": "hole_pattern",
+          "diameter": 8.5,
+          "hole_count": 4,
+          "supporting_dims": ["dim_holes"]
+        }
+      ]
+    }
+  }
+]

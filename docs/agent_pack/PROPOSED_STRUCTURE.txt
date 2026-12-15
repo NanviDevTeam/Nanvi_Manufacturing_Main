@@ -1,0 +1,31 @@
+TARGET LAYOUT  (single source of truth = the folder that is the git repo, today called nanvi_drawing_to_3d)
+
+nanvi_drawing_to_3d/                  <- repo root (rename later if wanted, not now)
+  README.md  CHANGELOG.md  KNOWN_FAILURES.md  .env.example  .gitignore  .dockerignore
+  Dockerfile  docker-compose.yml  render.yaml  requirements.txt  pytest.ini  run.ps1
+  app/                                FastAPI web app
+    main.py  db.py  security.py
+    static/                           UI (index.html, app.js, app.css, media/)
+    assistant/                        13-agent assistant (integrated from the old nanvi_llm_orct project)
+    modules/drawing_to_3d/            LEGACY pipeline (OCR/autobuild/revolve/cad). Keep, label as legacy, off by default for presets
+  inspection/                         NEW pipeline: ingest, layout, detect, parser, associate, validate, views, features, build3d, validate3d, report, api
+    symbols.py                        NEW: one shared normalizer for CAD symbol-font glyphs (used by production AND tools)
+  tools/                              build_ground_truth.py and other dev tools (use inspection/symbols.py)
+  scripts/                            eval_detection.py  eval_completeness.py  run_regression.py  train_from_feedback.py   (moved from root with git mv)
+  training/                           make_splits.py  verify_splits.py  augment.py  ground_truth_ids.txt  holdout_ids.txt   (reports/ cache/ augmented/ split.json are git-ignored)
+  tests/                              unit tests + integration tests (+ tests/ground_truth/ git-ignored customer data)
+  samples/                            ONLY synthetic or approved public samples (see audit: some carry customer title blocks)
+  docs/                               DATA_POLICY.md  INTEGRATION_ARCHITECTURE.md  agent_pack/ (these prompts)
+  deployment/                         huggingface-yolo/ (public weights only)
+  data/                               RUNTIME ONLY, git-ignored except:
+    engineering_drawing_intelligence_reference_pack/   (read-only RAG pack, must ship in the Docker image)
+    uploads/.gitkeep  outputs/.gitkeep
+    raw/  processed/                  (git-ignored, private customer data; absent in shared copies)
+  models/                             git-ignored (README.txt only)
+  feedback/                           git-ignored (contains crops from customer drawings)
+
+NOT in the repo (move to ../_archive/, never delete first):
+  outer wrapper copies: app/ data/ tests/ models/ samples/ docs/ README.md Dockerfile render.yaml (stale duplicates)
+  nanvi_llm_orct (2)/                 (old standalone project, already integrated into app/assistant)
+  scratch/  scratch_*.png  tmp_check.png  __pycache__  .pytest_cache  *.db-wal  *.db-shm  0-byte *.db
+  .env with real keys (keep only on the machine, never in a zip or git)

@@ -1,0 +1,27 @@
+{
+  "source_of_truth": "inspection.detect.DETECTION_CLASSES and YOLO_TAXONOMY_ALIASES; this file is descriptive and not loaded by the engine.",
+  "classes": [
+    "linear_dim",
+    "diameter_dim",
+    "radius_dim",
+    "angle_dim",
+    "chamfer_dim",
+    "gdt_frame",
+    "datum_label",
+    "balloon",
+    "surface_finish",
+    "note"
+  ],
+  "aliases": {
+    "linear_dim": "linear_dim", "linear_dimension": "linear_dim", "linear": "linear_dim", "dimension": "linear_dim", "dim": "linear_dim", "depth_dim": "linear_dim",
+    "diameter_dim": "diameter_dim", "diameter": "diameter_dim", "phi_dim": "diameter_dim", "hole_dim": "diameter_dim",
+    "radius_dim": "radius_dim", "radius": "radius_dim", "r_dim": "radius_dim",
+    "angle_dim": "angle_dim", "angle": "angle_dim", "angular_dim": "angle_dim",
+    "chamfer_dim": "chamfer_dim", "chamfer": "chamfer_dim",
+    "gdt_frame": "gdt_frame", "gdt": "gdt_frame", "fcf": "gdt_frame", "feature_control_frame": "gdt_frame",
+    "datum_label": "datum_label", "datum": "datum_label", "datum_tag": "datum_label", "datum_feature": "datum_label",
+    "balloon": "balloon", "bubble": "balloon", "item_balloon": "balloon", "callout_balloon": "balloon",
+    "surface_finish": "surface_finish", "surface_roughness": "surface_finish", "roughness": "surface_finish", "finish": "surface_finish",
+    "note": "note", "notes": "note", "general_note": "note"
+  }
+}

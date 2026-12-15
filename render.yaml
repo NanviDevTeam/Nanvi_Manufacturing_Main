@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: nanvi-drawing-to-3d
+    env: docker
+    region: oregon
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    disk:
+      name: nanvi-data
+      mountPath: /app/data
+      sizeGB: 5
+    envVars:
+      - key: PYTHONUNBUFFERED
+        value: "1"

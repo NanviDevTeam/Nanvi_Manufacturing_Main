@@ -1,0 +1,66 @@
+﻿app\__init__.py	0 bytes
+app\drawing_data_policy.py	1014 bytes
+app\modules\__init__.py	0 bytes
+app\modules\drawing_to_3d\__init__.py	59 bytes
+app\modules\drawing_to_3d\ingest.py	7424 bytes
+app\modules\drawing_to_3d\intelligence\__init__.py	311 bytes
+app\modules\drawing_to_3d\intelligence\projection.py	9144 bytes
+app\modules\drawing_to_3d\recognition.py	12797 bytes
+app\modules\drawing_to_3d\yolo_client.py	11760 bytes
+config\class_mapping.json	1392 bytes
+config\preprocessing.json	353 bytes
+data\processed\ocr_cache\crops\2c1817836984b8259f0d6702d76db5c6_79x79.json	108 bytes
+data\processed\ocr_cache\crops\65100066ea845299b7d133a3fedf19f4_82x76.json	2 bytes
+data\processed\ocr_cache\crops\70f4b64743913318ae287669b2ae954f_166x130.json	2 bytes
+data\processed\ocr_cache\crops\e02ae2250f106325c535451a92d2df8c_82x76.json	2 bytes
+data\processed\ocr_cache\f95d5b38f8f26dc6ced17467b9349380.json	6456 bytes
+examples\2.S101G.pdf	121660 bytes
+examples\3. i83620b2063_exa_sleeve.pdf	397019 bytes
+examples\5710157.png	501122 bytes
+examples\6210287.png	805368 bytes
+examples\6210288.png	725819 bytes
+examples\7. i83620b2018_exa_adj_retainer.pdf	400792 bytes
+examples\9. 4PK PULLEY.pdf	182687 bytes
+examples\demo_block_inches.webp	22290 bytes
+examples\ground_truth_example.json	1966 bytes
+examples\hex_nut_5710157.pdf	86119 bytes
+examples\HYUNDAI_SLEEVE OBSOLETE.pdf	112038 bytes
+examples\I83116_FORD SLEEVE OBSOLETE.pdf	102802 bytes
+examples\make_samples.py	3716 bytes
+examples\pdf1.png	414817 bytes
+examples\pdf2.png	518694 bytes
+examples\plate_100x60.dxf	18952 bytes
+examples\plate_120x80x10.pdf	56042 bytes
+examples\plate_120x80x10.png	25481 bytes
+examples\pro_eng_test.png	545722 bytes
+examples\shaft_20-30-20.png	18184 bytes
+examples\test_6313603_render.png	192424 bytes
+feedback\classes.txt	117 bytes
+feedback\data.yaml	220 bytes
+inspection\__init__.py	2765 bytes
+inspection\api.py	111057 bytes
+inspection\associate.py	65442 bytes
+inspection\build3d.py	81632 bytes
+inspection\detect.py	226196 bytes
+inspection\dxf_ingest.py	14570 bytes
+inspection\features.py	214856 bytes
+inspection\feedback.py	8433 bytes
+inspection\ingest.py	93877 bytes
+inspection\layout.py	199808 bytes
+inspection\parser.py	79991 bytes
+inspection\report.py	80113 bytes
+inspection\rotational_profile.py	103186 bytes
+inspection\validate.py	41211 bytes
+inspection\validate3d.py	48340 bytes
+inspection\views.py	167143 bytes
+models\README.txt	66 bytes
+README.md	15200 bytes
+requirements.txt	490 bytes
+run_ballooning.py	4394 bytes
+tests\parity_probe.py	2009 bytes
+tests\smoke_output\demo_block_inches_page_1.json	42416 bytes
+tests\smoke_output\demo_block_inches_page_1.pdf	494821 bytes
+tests\smoke_output\demo_block_inches_page_1.xlsx	10043 bytes
+tests\smoke_output\demo_block_inches_page_1_overlay.png	389462 bytes
+tests\VALIDATION_REPORT.md	3378 bytes
+FILE_MANIFEST.txt`tSelf entry omitted because file cannot include its own byte size.

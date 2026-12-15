@@ -1,0 +1,9 @@
+{
+  "note": "Reference metadata only; the copied implementation uses its original constants in inspection/ingest.py and does not read this file.",
+  "source_constants": {
+    "MAX_RASTER_DIM": 3600,
+    "TARGET_PDF_DPI": 300.0,
+    "MIN_IMAGE_DIM_FOR_UPSCALE": 1800
+  },
+  "ocr_backends": ["paddleocr", "rapidocr-onnxruntime", "easyocr", "tesseract"]
+}

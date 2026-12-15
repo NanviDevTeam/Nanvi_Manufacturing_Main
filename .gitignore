@@ -1,0 +1,103 @@
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Python caches, build & test artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.pyd
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+coverage.xml
+build/
+dist/
+*.egg-info/
+
+# Environment variables & secrets (keep .env.example template)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Local databases, dataset directories & generated runtime artifacts
+data/raw/
+data/processed/
+data/processed/ocr_cache/
+data/assets/
+data/quotations/
+data/store.json
+data/*.db*
+data/*.sqlite*
+data/outputs/*
+!data/outputs/.gitkeep
+data/uploads/*
+!data/uploads/.gitkeep
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Runtime user feedback & standalone OCR/feedback caches
+feedback/*
+!feedback/.gitkeep
+Ballooning_Standalone/data/
+Ballooning_Standalone/feedback/images/*
+Ballooning_Standalone/feedback/labels/*
+Ballooning_Standalone/feedback/records/*
+
+# Training artifacts, ground truth & model weights (DOC-POL-DATA-001)
+training/runs/
+training/reports/
+training/gold/
+training/cache/
+training/augmented/
+training/split.json
+tests/ground_truth/
+models/
+weights/
+*.pt
+*.pth
+*.onnx
+*.bin
+*.engine
+*.ckpt
+*.safetensors
+models/*.pt
+models/*.pth
+deployment/huggingface-yolo/*.pt
+deployment/huggingface-yolo/*.pth
+
+# Unwanted local reference corpora, customer datasets, backups & scratch folders
+CadQuarry-main/
+New folder/
+new_version/
+numbermodel/
+testitwillworkithink/
+storage/
+scratch/
+
+# IDE, OS & temporary/scratch outputs
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+*.log
+*.tmp
+*.bak
+*.swp
+*.swo
+*~
+/test_*.pdf
+/test_*.png
+/test_*.step

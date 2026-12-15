@@ -1,0 +1,23 @@
+# Runtime dependencies of the extracted inspection package; versions intentionally
+# match the project's unpinned requirements to avoid changing inference behavior.
+numpy
+opencv-python-headless
+pillow
+pymupdf
+pypdfium2
+pypdf
+rapidocr-onnxruntime
+pytesseract
+paddleocr
+easyocr
+openpyxl
+reportlab
+ezdxf
+trimesh
+cadquery
+httpx
+python-dotenv
+ultralytics
+
+# Tesseract OCR and LibreOffice are optional system executables. DWG conversion
+# additionally requires ODA File Converter; see README.md.

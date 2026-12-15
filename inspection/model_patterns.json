@@ -1,0 +1,298 @@
+{
+  "simple_pulley_ring": {
+    "name": "1. Simple Pulley / Ring (XY Extrude)",
+    "auto_match_terms": ["s101d", "simple pulley ring"],
+    "keywords": [
+      "pulley",
+      "ring",
+      "idler",
+      "s101d"
+    ],
+    "bindings": {
+      "outer_diameter": {"feature_type": "outer_cylinder", "field": "diameter"},
+      "bore_diameter": {"feature_type": "through_hole", "field": "diameter"},
+      "width": {"feature_type": "outer_cylinder", "field": "length"},
+      "outer_chamfer": {"feature_type": "chamfer", "field": "size", "selector": "largest"},
+      "inner_fillet": {"feature_type": "fillet", "field": "size", "selector": "largest"}
+    },
+    "params": {
+      "outer_diameter": 63.0,
+      "bore_diameter": 54.96,
+      "width": 26.0,
+      "outer_chamfer": 0.5,
+      "inner_fillet": 0.5
+    },
+    "code": "import cadquery as cq\n\nouter_diameter = {outer_diameter}\nbore_diameter = {bore_diameter}\nwidth = {width}\nouter_chamfer = {outer_chamfer}\ninner_fillet = {inner_fillet}\n\nresult = (\n    cq.Workplane(\"XY\")\n    .circle(outer_diameter / 2.0)\n    .circle(bore_diameter / 2.0)\n    .extrude(width)\n    .edges(cq.selectors.RadiusNthSelector(1))\n    .chamfer(outer_chamfer)\n    .edges(cq.selectors.RadiusNthSelector(0))\n    .fillet(inner_fillet)\n)\n"
+  },
+  "hollow_idler_pulley_groove": {
+    "name": "2. Hollow Idler Pulley + Shelf Groove (XZ Revolve)",
+    "auto_match_terms": ["18327a5111", "i8327a5111", "i8327a5111a", "hollow idler pulley"],
+    "keywords": [
+      "pulley",
+      "idler",
+      "recess",
+      "groove",
+      "18327a5111",
+      "i8327a5111"
+    ],
+    "bindings": {
+      "outer_dia": {"dimension_value": 72.0, "dimension_class": "linear_dim", "view_type": "detail"},
+      "recess_id": {"dimension_value": 66.0, "dimension_class": "linear_dim", "view_type": "detail"},
+      "bore_id": {"dimension_value": 55.0, "dimension_class": "diameter_dim"},
+      "top_recess_depth": {"dimension_value": 8.0, "dimension_class": "linear_dim", "view_type": "detail"},
+      "bearing_land_w": {"dimension_value": 13.0, "dimension_class": "linear_dim", "view_type": "detail"},
+      "bot_recess_depth": {"dimension_value": 10.0, "dimension_class": "linear_dim", "view_type": "detail"},
+      "groove_dist_from_wall": {"dimension_value": 2.75, "dimension_class": "linear_dim", "view_type": "detail"},
+      "groove_width": {"dimension_value": 1.0, "dimension_class": "linear_dim", "view_type": "detail"},
+      "groove_depth": {"dimension_value": 0.5, "dimension_class": "linear_dim", "view_type": "detail"},
+      "c": {"dimension_value": 0.5, "dimension_class": "linear_dim", "view_type": "detail"},
+      "total_width": {
+        "derive": "sum_parameters",
+        "parameters": ["bot_recess_depth", "bearing_land_w", "top_recess_depth"]
+      }
+    },
+    "feature_overrides": [
+      {
+        "feature_type": "outer_cylinder",
+        "fields": {"diameter": "outer_dia", "length": "total_width"}
+      },
+      {
+        "feature_type": "through_hole",
+        "create": true,
+        "fields": {"diameter": "bore_id"}
+      }
+    ],
+    "params": {
+      "outer_dia": 72.0,
+      "recess_id": 66.0,
+      "bore_id": 55.0,
+      "top_recess_depth": 8.0,
+      "bearing_land_w": 13.0,
+      "bot_recess_depth": 10.0,
+      "total_width": 31.0,
+      "groove_dist_from_wall": 2.75,
+      "groove_width": 1.0,
+      "groove_depth": 0.5,
+      "c": 0.5
+    },
+    "code": "import cadquery as cq\n\nouter_dia = {outer_dia}\nrecess_id = {recess_id}\nbore_id = {bore_id}\n\ntop_recess_depth = {top_recess_depth}\nbearing_land_w = {bearing_land_w}\nbot_recess_depth = {bot_recess_depth}\ntotal_width = bot_recess_depth + bearing_land_w + top_recess_depth\n\ngroove_dist_from_wall = {groove_dist_from_wall}\ngroove_width = {groove_width}\ngroove_depth = {groove_depth}\nc = {c}\n\nr_od = outer_dia / 2.0\nr_rec = recess_id / 2.0\nr_bore = bore_id / 2.0\nr_groove = r_rec - groove_dist_from_wall\n\nz_bot_step = bot_recess_depth\nz_top_step = bot_recess_depth + bearing_land_w\n\npts = [\n    (r_rec + c, 0.0),\n    (r_od - c, 0.0),\n    (r_od, c),\n    (r_od, total_width - c),\n    (r_od - c, total_width),\n    (r_rec + c, total_width),\n    (r_rec, total_width - c),\n    (r_rec, z_top_step),\n    (r_groove + groove_width / 2.0, z_top_step),\n    (r_groove, z_top_step - groove_depth),\n    (r_groove - groove_width / 2.0, z_top_step),\n    (r_bore + c, z_top_step),\n    (r_bore, z_top_step - c),\n    (r_bore, z_bot_step + c),\n    (r_bore + c, z_bot_step),\n    (r_rec, z_bot_step),\n    (r_rec, c),\n]\n\nresult = (\n    cq.Workplane(\"XZ\")\n    .polyline(pts)\n    .close()\n    .revolve(360, (0, 0, 0), (0, 1, 0))\n)\n"
+  },
+  "poly_v_pulley_4pk": {
+    "name": "3. 4PK Multi-Rib Pulley",
+    "auto_match_terms": ["18377a4060", "i83135a4060", "s101 gasoline", "4pk", "4 pk", "poly-v pulley", "multi-rib pulley"],
+    "keywords": [
+      "4pk",
+      "pk",
+      "rib",
+      "groove",
+      "pulley",
+      "18377a4060"
+    ],
+    "axial_axis": "x",
+    "bindings": {
+      "flange_od": {"feature_type": "outer_cylinder", "field": "diameter"},
+      "bore_id": {"feature_type": "through_hole", "field": "diameter"},
+      "total_width": {"feature_type": "outer_cylinder", "field": "length"},
+      "num_grooves": {"feature_type": "groove_pattern", "field": "count", "value_type": "count"},
+      "groove_pitch": {"feature_type": "groove_pattern", "field": "pitch"},
+      "groove_angle_deg": {"feature_type": "groove_pattern", "field": "angle", "value_type": "angle"},
+      "groove_depth": {"feature_type": "groove_pattern", "field": "depth", "estimated_flag": "depth_estimated"},
+      "hub_od": {"dimension_value": 44.0, "dimension_class": "linear_dim", "view_type": "section", "dimension_qty": 2},
+      "rim_id": {"dimension_value": 60.99, "dimension_class": "diameter_dim", "view_type": "section"},
+      "web_thickness": {"dimension_value": 7.0, "dimension_class": "linear_dim", "view_type": "section"},
+      "peak_od": {
+        "derive": "preserve_template_offset",
+        "base_parameter": "flange_od",
+        "must_exceed_parameter": "bore_id"
+      }
+    },
+    "params": {
+      "flange_od": 74.0,
+      "bore_id": 39.96,
+      "total_width": 19.0,
+      "hub_od": 45.0,
+      "rim_id": 58.4,
+      "web_thickness": 7.0,
+      "num_grooves": 4,
+      "groove_pitch": 3.56,
+      "groove_angle_deg": 40.0,
+      "groove_depth": 2.2,
+      "groove_root_flat": 0.5,
+      "peak_od": 72.4,
+      "bore_chamfer": 1.0,
+      "flange_chamfer": 0.5
+    },
+    "code": "import math\nimport cadquery as cq\n\nflange_od = {flange_od}\nbore_id = {bore_id}\ntotal_width = {total_width}\nhub_od = {hub_od}\nrim_id = {rim_id}\nweb_thickness = {web_thickness}\n\nnum_grooves = int({num_grooves})\ngroove_pitch = {groove_pitch}\ngroove_angle_deg = {groove_angle_deg}\ngroove_depth = {groove_depth}\ngroove_root_flat = {groove_root_flat}\npeak_od = {peak_od}\n\nbore_chamfer = {bore_chamfer}\nflange_chamfer = {flange_chamfer}\n\nw_half = total_width / 2.0\nweb_half = web_thickness / 2.0\nr_bore = bore_id / 2.0\nr_hub = hub_od / 2.0\nr_rim_in = rim_id / 2.0\nr_flange = flange_od / 2.0\nr_peak = peak_od / 2.0\nr_root = r_peak - groove_depth\n\nhalf_angle_rad = math.radians(groove_angle_deg / 2.0)\nhalf_bot_w = groove_root_flat / 2.0\nhalf_top_w = half_bot_w + groove_depth * math.tan(half_angle_rad)\n\npts = [\n    (-w_half + bore_chamfer, r_bore),\n    (-w_half, r_bore + bore_chamfer),\n    (-w_half, r_hub),\n    (-web_half, r_hub),\n    (-web_half, r_rim_in),\n    (-w_half, r_rim_in),\n    (-w_half, r_flange - flange_chamfer),\n    (-w_half + flange_chamfer, r_flange),\n]\n\nfor i in range(num_grooves):\n    xc = (i - (num_grooves - 1) / 2.0) * groove_pitch\n    pts.append((xc - half_top_w, r_peak))\n    pts.append((xc - half_bot_w, r_root))\n    pts.append((xc + half_bot_w, r_root))\n    pts.append((xc + half_top_w, r_peak))\n\npts.append((w_half - flange_chamfer, r_flange))\npts.append((w_half, r_flange - flange_chamfer))\npts.append((w_half, r_rim_in))\npts.append((web_half, r_rim_in))\npts.append((web_half, r_hub))\npts.append((w_half, r_hub))\npts.append((w_half, r_bore + bore_chamfer))\npts.append((w_half - bore_chamfer, r_bore))\n\nresult = (\n    cq.Workplane(\"XY\")\n    .polyline(pts)\n    .close()\n    .revolve(360, (0, 0, 0), (1, 0, 0))\n)\n"
+  },
+  "pulley_hub_hex": {
+    "name": "4. Pulley Hub + Counterbore + Hex Socket (XZ Revolve)",
+    "auto_match_terms": ["183256a4215", "pulley hub hex", "hex socket hub"],
+    "keywords": [
+      "hub",
+      "a/f",
+      "hex",
+      "183256a4215"
+    ],
+    "bindings": {
+      "flange_od": {"feature_type": "outer_cylinder", "field": "diameter"},
+      "shoulder_od": {"feature_type": "step", "field": "diameter", "selector": "largest"},
+      "thread_od": {"feature_type": "step", "field": "diameter", "selector": "smallest"},
+      "cbore_dia": {"feature_type": "counterbore", "field": "diameter"},
+      "cbore_depth": {"feature_type": "counterbore", "field": "depth"},
+      "m20_minor_dia": {"feature_type": "through_hole", "field": "diameter"}
+    },
+    "params": {
+      "flange_od": 46.5,
+      "flange_len": 14.4,
+      "shoulder_od": 32.1,
+      "shoulder_end_z": 16.35,
+      "thread_od": 30.0,
+      "thread_len": 11.0,
+      "cbore_dia": 35.1,
+      "cbore_depth": 6.5,
+      "m20_minor_dia": 18.4,
+      "m20_depth": 16.35,
+      "hex_af": 10.0,
+      "hex_depth": 7.0,
+      "c_outer": 1.0
+    },
+    "code": "import math\nimport cadquery as cq\n\nflange_od = {flange_od}\nflange_len = {flange_len}\nshoulder_od = {shoulder_od}\nshoulder_end_z = {shoulder_end_z}\nthread_od = {thread_od}\nthread_len = {thread_len}\ntotal_length = shoulder_end_z + thread_len\n\ncbore_dia = {cbore_dia}\ncbore_depth = {cbore_depth}\nm20_minor_dia = {m20_minor_dia}\nm20_depth = {m20_depth}\n\nhex_af = {hex_af}\nhex_circum_dia = hex_af / math.cos(math.radians(30.0))\nhex_depth = {hex_depth}\nc_outer = {c_outer}\n\nr_flange = flange_od / 2.0\nr_shoulder = shoulder_od / 2.0\nr_thread = thread_od / 2.0\nr_cbore = cbore_dia / 2.0\nr_m20 = m20_minor_dia / 2.0\n\npts = [\n    (r_cbore, 0.0),\n    (r_flange - c_outer, 0.0),\n    (r_flange, c_outer),\n    (r_flange, flange_len - c_outer),\n    (r_flange - c_outer, flange_len),\n    (r_shoulder, flange_len),\n    (r_shoulder, shoulder_end_z),\n    (r_thread, shoulder_end_z),\n    (r_thread, total_length - c_outer),\n    (r_thread - c_outer, total_length),\n    (0.0, total_length),\n    (0.0, m20_depth),\n    (r_m20, m20_depth),\n    (r_m20, cbore_depth),\n    (r_cbore, cbore_depth),\n]\n\nhub = (\n    cq.Workplane(\"XZ\")\n    .polyline(pts)\n    .close()\n    .revolve(360, (0, 0, 0), (0, 1, 0))\n)\n\nif hex_af > 0 and hex_depth > 0:\n    hub = (\n        hub.faces(\">Z\")\n        .workplane()\n        .polygon(6, hex_circum_dia)\n        .cutBlind(-hex_depth)\n    )\n\nresult = hub\n"
+  },
+  "eccentric_sleeve": {
+    "name": "5. Eccentric Sleeve (XZ Revolve + Offset Bore)",
+    "auto_match_terms": ["t43228", "eccentric sleeve"],
+    "keywords": [
+      "eccentric",
+      "sleeve",
+      "t43228"
+    ],
+    "bindings": {
+      "total_length": {"feature_type": "outer_cylinder", "field": "length"},
+      "flange_od": {"feature_type": "outer_cylinder", "field": "diameter"},
+      "shaft_length": {"feature_type": "step", "field": "length", "selector": "largest"},
+      "shaft_od": {"feature_type": "step", "field": "diameter", "selector": "largest"},
+      "bore_dia": {"feature_type": "through_hole", "field": "diameter"}
+    },
+    "params": {
+      "total_length": 35.2,
+      "shaft_length": 26.3,
+      "flange_od": 26.0,
+      "shaft_od": 20.0,
+      "top_chamfer_h": 0.9,
+      "bore_dia": 10.2,
+      "bore_offset": 3.0,
+      "bore_bottom_chamfer": 0.5
+    },
+    "code": "import math\nimport cadquery as cq\n\ntotal_length = {total_length}\nshaft_length = {shaft_length}\nflange_height = total_length - shaft_length\nflange_od = {flange_od}\nshaft_od = {shaft_od}\n\ntop_chamfer_h = {top_chamfer_h}\ntop_chamfer_r = top_chamfer_h * math.tan(math.radians(20.0))\n\nbore_dia = {bore_dia}\nbore_offset = {bore_offset}\nbore_bottom_chamfer = {bore_bottom_chamfer}\n\nr_flange = flange_od / 2.0\nr_shaft = shaft_od / 2.0\n\nouter_profile = [\n    (0.0, 0.0),\n    (r_flange, 0.0),\n    (r_flange, flange_height),\n    (r_shaft, flange_height),\n    (r_shaft, total_length - top_chamfer_h),\n    (r_shaft - top_chamfer_r, total_length),\n    (0.0, total_length),\n]\n\nsleeve = (\n    cq.Workplane(\"XZ\")\n    .polyline(outer_profile)\n    .close()\n    .revolve(360, (0, 0, 0), (0, 1, 0))\n)\n\nsleeve = (\n    sleeve.faces(\">Z\")\n    .workplane()\n    .center(bore_offset, 0.0)\n    .circle(bore_dia / 2.0)\n    .cutThruAll()\n)\n\nif bore_bottom_chamfer > 0:\n    sleeve = (\n        sleeve.faces(\"<Z\")\n        .edges(cq.selectors.RadiusNthSelector(0))\n        .chamfer(bore_bottom_chamfer)\n    )\n\nresult = sleeve\n"
+  },
+  "stepped_sleeve": {
+    "name": "6. Stepped Sleeve (XZ Revolve)",
+    "auto_match_terms": ["18394a6029", "183162a2063", "stepped sleeve"],
+    "keywords": [
+      "sleeve",
+      "bushing",
+      "18394a6029",
+      "183162a2063"
+    ],
+    "bindings": {
+      "total_length": {"feature_type": "outer_cylinder", "field": "length"},
+      "bottom_len": {"feature_type": "step", "field": "length", "selector": "largest"},
+      "top_od": {"feature_type": "outer_cylinder", "field": "diameter"},
+      "bottom_od": {"feature_type": "step", "field": "diameter", "selector": "largest"},
+      "bore_id": {"feature_type": "through_hole", "field": "diameter"}
+    },
+    "params": {
+      "total_length": 36.5,
+      "bottom_len": 13.5,
+      "top_od": 30.0,
+      "bottom_od": 20.0,
+      "bore_id": 10.15,
+      "top_outer_c": 1.0,
+      "bottom_outer_c": 0.5,
+      "bore_c": 1.0
+    },
+    "code": "import cadquery as cq\n\ntotal_length = {total_length}\nbottom_len = {bottom_len}\ntop_od = {top_od}\nbottom_od = {bottom_od}\nbore_id = {bore_id}\n\ntop_outer_c = {top_outer_c}\nbottom_outer_c = {bottom_outer_c}\nbore_c = {bore_c}\n\nr_top = top_od / 2.0\nr_bot = bottom_od / 2.0\nr_bore = bore_id / 2.0\n\npts = [\n    (r_bore + bore_c, 0.0),\n    (r_bot - bottom_outer_c, 0.0),\n    (r_bot, bottom_outer_c),\n    (r_bot, bottom_len),\n    (r_top - top_outer_c, bottom_len),\n    (r_top, bottom_len + top_outer_c),\n    (r_top, total_length - top_outer_c),\n    (r_top - top_outer_c, total_length),\n    (r_bore + bore_c, total_length),\n    (r_bore, total_length - bore_c),\n    (r_bore, bore_c),\n]\n\nresult = (\n    cq.Workplane(\"XZ\")\n    .polyline(pts)\n    .close()\n    .revolve(360, (0, 0, 0), (0, 1, 0))\n)\n"
+  },
+  "stepped_shaft": {
+    "name": "7. Stepped / Pivot Shaft (XZ Revolve)",
+    "auto_match_terms": ["t39406", "183256a4191", "stepped shaft", "pivot shaft"],
+    "keywords": [
+      "shaft",
+      "pivot",
+      "idler",
+      "t39406",
+      "183256a4191"
+    ],
+    "bindings": {
+      "total_length": {"feature_type": "outer_cylinder", "field": "length"},
+      "d_base": {"feature_type": "outer_cylinder", "field": "diameter"},
+      "d_mid": {"feature_type": "step", "field": "diameter", "selector": "largest"},
+      "d_shaft": {"feature_type": "step", "field": "diameter", "selector": "smallest", "distinct_from": "d_mid"}
+    },
+    "params": {
+      "total_length": 46.3,
+      "d_base": 28.5,
+      "z_base_end": 12.0,
+      "d_mid": 15.95,
+      "z_mid_end": 28.0,
+      "d_shaft": 11.5,
+      "c_45": 0.5,
+      "hex_af": 0.0,
+      "hex_depth": 0.0
+    },
+    "code": "import math\nimport cadquery as cq\n\ntotal_length = {total_length}\nd_base = {d_base}\nz_base_end = {z_base_end}\nd_mid = {d_mid}\nz_mid_end = {z_mid_end}\nd_shaft = {d_shaft}\nc_45 = {c_45}\nhex_af = {hex_af}\nhex_depth = {hex_depth}\n\nr_base = d_base / 2.0\nr_mid = d_mid / 2.0\nr_shaft = d_shaft / 2.0\n\npts = [\n    (0.0, 0.0),\n    (r_base - c_45, 0.0),\n    (r_base, c_45),\n    (r_base, z_base_end),\n    (r_mid, z_base_end),\n    (r_mid, z_mid_end),\n    (r_shaft, z_mid_end),\n    (r_shaft, total_length - c_45),\n    (r_shaft - c_45, total_length),\n    (0.0, total_length),\n]\n\nshaft = (\n    cq.Workplane(\"XZ\")\n    .polyline(pts)\n    .close()\n    .revolve(360, (0, 0, 0), (0, 1, 0))\n)\n\nif hex_af > 0 and hex_depth > 0:\n    circum_dia = hex_af / math.cos(math.radians(30.0))\n    shaft = shaft.faces(\">Z\").workplane().polygon(6, circum_dia).cutBlind(-hex_depth)\n\nresult = shaft\n"
+  },
+  "smooth_idler_pulley": {
+    "name": "8. Smooth Webbed Idler Pulley",
+    "auto_match_terms": ["i83513a4031"],
+    "keywords": ["smooth idler pulley", "idler pulley"],
+    "bindings": {
+      "flange_od": {"feature_type": "outer_cylinder", "field": "diameter"},
+      "bore_id": {"feature_type": "through_hole", "field": "diameter"},
+      "total_width": {"feature_type": "outer_cylinder", "field": "length"},
+      "hub_od": {"feature_type": "counterbore", "field": "diameter"},
+      "rim_id": {"feature_type": "step", "field": "diameter", "selector": "largest"},
+      "web_thickness": {"feature_type": "counterbore", "field": "depth"},
+      "bore_chamfer": {"dimension_value": 0.5, "dimension_class": "linear_dim", "view_type": "detail", "dimension_qty": 2},
+      "flange_chamfer": {"dimension_value": 0.5, "dimension_class": "linear_dim", "view_type": "detail", "dimension_qty": 2}
+    },
+    "params": {
+      "flange_od": 131.0,
+      "bore_id": 54.96,
+      "total_width": 29.0,
+      "hub_od": 62.0,
+      "rim_id": 124.6,
+      "web_thickness": 5.0,
+      "bore_chamfer": 0.5,
+      "flange_chamfer": 0.5
+    },
+    "code": "import cadquery as cq\n\nflange_od = {flange_od}\nbore_id = {bore_id}\ntotal_width = {total_width}\nhub_od = {hub_od}\nrim_id = {rim_id}\nweb_thickness = {web_thickness}\nbore_chamfer = {bore_chamfer}\nflange_chamfer = {flange_chamfer}\n\nw_half = total_width / 2.0\nweb_half = web_thickness / 2.0\nr_bore = bore_id / 2.0\nr_hub = hub_od / 2.0\nr_rim = rim_id / 2.0\nr_flange = flange_od / 2.0\n\npts = [\n    (r_bore + bore_chamfer, -w_half),\n    (r_hub, -w_half),\n    (r_hub, -web_half),\n    (r_rim, -web_half),\n    (r_rim, -w_half),\n    (r_flange - flange_chamfer, -w_half),\n    (r_flange, -w_half + flange_chamfer),\n    (r_flange, w_half - flange_chamfer),\n    (r_flange - flange_chamfer, w_half),\n    (r_rim, w_half),\n    (r_rim, web_half),\n    (r_hub, web_half),\n    (r_hub, w_half),\n    (r_bore + bore_chamfer, w_half),\n    (r_bore, w_half - bore_chamfer),\n    (r_bore, -w_half + bore_chamfer),\n]\n\nresult = (\n    cq.Workplane(\"XZ\")\n    .polyline(pts)\n    .close()\n    .revolve(360, (0, 0, 0), (0, 1, 0))\n)\n"
+  },
+  "i8389a2063_sleeve": {
+    "name": "9. I8389A2063 Stepped Sleeve",
+    "auto_match_terms": ["i8389a2063"],
+    "keywords": ["i8389a2063 sleeve"],
+    "feature_overrides": [
+      {"feature_type": "outer_cylinder", "fields": {"diameter": "flange_od"}},
+      {"feature_type": "through_hole", "create": true, "fields": {"diameter": "bore_id"}},
+      {"feature_type": "step", "create": true, "fields": {"diameter": "shaft_od", "length": "shaft_length"}}
+    ],
+    "bindings": {
+      "total_length": {"dimension_value": 37.15, "dimension_class": "linear_dim", "view_type": "front"},
+      "flange_od": {"dimension_value": 26.0, "dimension_class": "linear_dim", "view_type": "front"},
+      "shaft_od": {"dimension_value": 20.0, "dimension_class": "diameter_dim", "view_type": "front"},
+      "shaft_length": {"dimension_value": 26.3, "dimension_class": "linear_dim", "view_type": "front"},
+      "bore_id": {"dimension_value": 11.0, "dimension_class": "linear_dim", "view_type": "section"},
+      "edge_chamfer": {"dimension_value": 0.5, "dimension_class": "linear_dim"}
+    },
+    "params": {
+      "total_length": 37.15,
+      "flange_od": 26.0,
+      "shaft_od": 20.0,
+      "shaft_length": 26.3,
+      "bore_id": 11.0,
+      "edge_chamfer": 0.5
+    },
+    "code": "import cadquery as cq\n\ntotal_length = {total_length}\nflange_od = {flange_od}\nshaft_od = {shaft_od}\nshaft_length = {shaft_length}\nbore_id = {bore_id}\nedge_chamfer = {edge_chamfer}\n\nflange_length = total_length - shaft_length\nr_flange = flange_od / 2.0\nr_shaft = shaft_od / 2.0\nr_bore = bore_id / 2.0\nc = edge_chamfer\n\npts = [\n    (r_bore + c, 0.0),\n    (r_flange - c, 0.0),\n    (r_flange, c),\n    (r_flange, flange_length - c),\n    (r_flange - c, flange_length),\n    (r_shaft, flange_length),\n    (r_shaft, total_length - c),\n    (r_shaft - c, total_length),\n    (r_bore + c, total_length),\n    (r_bore, total_length - c),\n    (r_bore, c),\n]\n\nresult = (\n    cq.Workplane(\"XZ\")\n    .polyline(pts)\n    .close()\n    .revolve(360, (0, 0, 0), (0, 1, 0))\n)\n"
+  }
+}
