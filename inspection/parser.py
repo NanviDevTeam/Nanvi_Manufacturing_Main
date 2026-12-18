@@ -376,8 +376,9 @@ def _normalize_ocr_text(raw: str) -> tuple[str, list[str], float]:
         s = s_dq
 
     # Normalize other diameter OCR variants (@, ①, ②, ③, の, β, ⌀, ø, ∅, Φ, φ) -> Ø
-    s_dia = re.sub(r"[⌀ø∅Φφ@①②③のβ]", "Ø", s)
-    if re.search(r"[@①②③のβ]", s):
+    # Never convert '@' to 'Ø' when it denotes quantity/location ("@6 PLACES", "@5 PLS").
+    s_dia = re.sub(r"[⌀ø∅Φφ①②③のβ]|@(?!\s*\d+\s*PLACES?\b|\s*\d+\s*PLS\.?\b)", "Ø", s, flags=re.IGNORECASE)
+    if re.search(r"[①②③のβ]|@(?!\s*\d+\s*PLACES?\b|\s*\d+\s*PLS\.?\b)", s, flags=re.IGNORECASE):
         notes.append("Ø normalized from OCR symbol")
         penalty += 0.12
     s = s_dia
@@ -411,6 +412,10 @@ def parse_general_tolerance(text: str) -> GeneralToleranceLookup:
     raw = text or ""
     norm = re.sub(r"(?<=\d),(?=\d)", ".", raw)  # decimal comma inside numbers only (e.g. 0,25 -> 0.25), keep ", 1 PLACE" intact
     norm = re.sub(r"\+\s*/?\s*-", "±", norm)
+    # Normalize Pro/E CAD stroke-font symbols ('#' -> '±', '$' -> '°') and OCR ISO confusions ('1SO'/'1S0'/'IS0')
+    norm = re.sub(r"#\s*(?=\.?\d)", "±", norm)
+    norm = re.sub(r"(?<=\d)\s*\$", "°", norm)
+    norm = re.sub(r"\b[I1l|][S5][O0]\s*(?=2768\b)", "ISO ", norm, flags=re.IGNORECASE)
     norm_u = norm.upper()
 
     place_tolerances: dict[int, float] = {}
@@ -426,24 +431,28 @@ def parse_general_tolerance(text: str) -> GeneralToleranceLookup:
         places = int(m.group(1))
         val_s = m.group(2)
         if val_s:
-            place_tolerances[places] = _to_float(val_s)
+            v_pl = _to_float(val_s)
+            if 0.0 < v_pl <= 5.0:
+                place_tolerances[places] = v_pl
 
     # 2. X / .X / X.XX style (e.g. "X.XX = ±0.010", "X.X = ±.030", ".XXX ±.005")
+    # Require explicit separator (whitespace, ':', '=', '±', 't', '+/-', '+-') so OCR noise like '.X3' never matches.
     for m in re.finditer(
-        r"(?:^|[\s,;(|])(X(?:\.X+)?|\.X+)\s*[:=]?\s*(?:(?:±|t|\+/-|\+-)\s*)?(\.\d+|\d+(?:\.\d+)?)\b",
+        r"(?:^|[\s,;(|])(X(?:\.X+)?|\.X+)(?:\s*[:=]\s*(?:(?:±|t|\+/-|\+-)\s*)?|\s*(?:±|\+/-|\+-)\s*|\s+(?:t\s*)?)(\.\d+|\d+(?:\.\d+)?)\b",
         norm_u,
     ):
         fmt = m.group(1)
         val_s = m.group(2)
         decimals = len(fmt.split(".", 1)[1]) if "." in fmt else 0
-        if decimals not in place_tolerances:
-            place_tolerances[decimals] = _to_float(val_s)
+        v_pl = _to_float(val_s)
+        if decimals not in place_tolerances and 0.0 < v_pl <= 5.0:
+            place_tolerances[decimals] = v_pl
 
     # 2b. OCR-dropped-dot X-placeholder series (e.g. "XX=±.030 XXX=±0.010 XXXX=±0.005")
     raw_x_series = [
         (m.group(1), m.group(2))
         for m in re.finditer(
-            r"(?:^|[\s,;(|])(X{2,5})\s*[:=]?\s*(?:(?:±|t|\+/-|\+-)\s*)?(\.\d+|\d+(?:\.\d+)?)\b",
+            r"(?:^|[\s,;(|])(X{2,5})(?:\s*[:=]\s*(?:(?:±|t|\+/-|\+-)\s*)?|\s*(?:±|\+/-|\+-)\s*|\s+(?:t\s*)?)(\.\d+|\d+(?:\.\d+)?)\b",
             norm_u,
         )
     ]
@@ -456,22 +465,25 @@ def parse_general_tolerance(text: str) -> GeneralToleranceLookup:
                 val_num = _to_float("0." + val_s[1:])
             else:
                 val_num = _to_float(val_s)
-            if decimals not in place_tolerances:
+            if decimals not in place_tolerances and 0.0 < val_num <= 5.0:
                 place_tolerances[decimals] = val_num
 
     if place_tolerances:
         standards.append("Decimal Place General Tolerance")
 
     # 3. Angle general tolerance (e.g. "ANGLE ±2°", "ANGULAR ±1°", "ANGLES=±1°")
+    # Sanity-cap <= 10 deg so nearby title-block numbers (e.g. FSCM '81860') never parse as angular tolerance.
     m_ang = re.search(
         r"\b(?:ANGULAR|ANGLES|ANGLE)\b\s*[:=]?\s*(?:(?:±|\+/-|\+-)\s*)?(\.\d+|\d+(?:\.\d+)?)\s*(?:°|DEG)?",
         norm_u,
     )
     if m_ang and m_ang.group(1):
-        angular_tol = _to_float(m_ang.group(1))
+        cand_ang = _to_float(m_ang.group(1))
+        if 0.0 < cand_ang <= 10.0:
+            angular_tol = cand_ang
 
     # 4. ISO 2768 class detection
-    m_iso = re.search(r"\bISO\s*2768\s*[-–—:/\s]?\s*([FMCV])([HKLT])?\b", norm_u)
+    m_iso = re.search(r"\bISO\s*2768\s*[-–—:/\s]*([FMCV])([HKLT])?\b", norm_u)
     if m_iso:
         iso_class = m_iso.group(1).lower()
         suffix = m_iso.group(2) or ""
@@ -1310,6 +1322,10 @@ def parse_dimension(
     if not raw:
         return None
 
+    # Reject standalone quantity/location modifiers like "@6 PLACES" / "@5 PLS" so they never parse as Ø6/Ø5
+    if re.fullmatch(r"@\s*\d{1,3}\s*(?:PLACES?|PLS\.?)", raw, re.IGNORECASE):
+        return None
+
     # Do not accidentally parse a GD&T frame as a plain dimension
     if parse_gdt_frame(raw, default_unit=default_unit) is not None:
         return None
@@ -1329,7 +1345,7 @@ def parse_dimension(
     ):
         return None
 
-    # Check reference dimension in parentheses e.g. "(42.15)" or "(Ø20)" or OCR-clipped "4.29)"
+    # Check reference dimension in parentheses e.g. "(42.15)" or "(Ø20)" or OCR-clipped "4.29)" / "(85"
     is_reference = False
     if norm.startswith("(") and norm.endswith(")"):
         is_reference = True
@@ -1337,6 +1353,9 @@ def parse_dimension(
     elif norm.endswith(")") and "(" not in norm and re.match(r"^[ØR]?\s*\d", norm):
         is_reference = True
         norm = norm[:-1].strip()
+    elif norm.startswith("(") and ")" not in norm and re.match(r"^\(\s*[ØR]?\s*\d+(?:\.\d+)?(?:\s*(?:±|[+-]\s*[\d.]))?\s*$", norm):
+        is_reference = True
+        norm = norm[1:].strip()
     elif re.search(r"\bREF\.?$", norm, re.IGNORECASE):
         is_reference = True
         norm = re.sub(r"\bREF\.?$", "", norm, flags=re.IGNORECASE).strip()

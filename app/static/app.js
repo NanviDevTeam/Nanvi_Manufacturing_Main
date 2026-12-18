@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { OrbitControls } from "/static/vendor/OrbitControls.js";
 import { GLTFLoader } from "/static/vendor/GLTFLoader.js";
 import { initQuotationModule, onExternalQuotationUpdated, switchQuoteView } from "/static/quotations.js?v=2.8.0";
+import { initMetrologyModule, refreshMetrologyWorkspace } from "/static/metrology.js?v=1.3.0";
 import { initUxSuite, nanviConfirm, openPdfPreviewModal, updateBreadcrumbs } from "/static/ux-suite.js";
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -9,14 +10,15 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const API = "/api/d3";
 const STEPS = [
   "1. Upload",
-  "2. Measurement Feasibility Study",
-  "3. Manufacturing Feasibility Study",
+  "2. Drawing Ballooning",
+  "3. Measurement & Manufacturing Feasibility Study",
   "4. 3D Model",
   "5. GD&T",
   "6. TFC",
   "7. Quotation",
   "8. Inspection Statistics",
   "9. Inspection Work Standard",
+  "10. Measurement Calculation",
 ];
 const state = { step: 1, project: null, partTypes: {}, lastGen: null, maxStep: 1, currentView: "iso", dimFilter: "all", user: null };
 
@@ -310,10 +312,10 @@ function setUnlockedUI(u) {
 }
 
 const DEFAULT_TIER_STEPS = {
-  Admin: [1, 2, 3, 4, 5, 6, 7, 8, 9, "assistant", "admin"],
-  "Tier 4": [1, 2, 3, 4, 5, 6, 7, 8, 9, "assistant"],
-  "Tier 3": [1, 2, 3, 4, 5, 6, 8, 9, "assistant"],
-  "Tier 2": [1, 2, 4, 8, 9, "admin"],
+  Admin: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, "assistant", "admin"],
+  "Tier 4": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, "assistant"],
+  "Tier 3": [1, 2, 3, 4, 5, 6, 8, 9, 10, "assistant"],
+  "Tier 2": [1, 2, 4, 8, 9, 10, "admin"],
   "Tier 1": [1, 2, 4, "admin"],
 };
 
@@ -337,7 +339,15 @@ function getAllowedSteps(u = state.user) {
   return DEFAULT_TIER_STEPS[u.role] || DEFAULT_TIER_STEPS["Tier 1"];
 }
 
+// Temporarily hidden modules (remove 9 from this Set to re-enable Inspection Work Standard)
+const HIDDEN_STEPS = new Set([9]);
+
+function isStepHidden(step) {
+  return HIDDEN_STEPS.has(Number(step));
+}
+
 function canAccessStep(step, u = state.user) {
+  if (isStepHidden(step)) return false;
   if (!u) return false;
   if (isAdminUser(u)) return true;
   return getAllowedSteps(u).some((s) => String(s) === String(step));
@@ -887,7 +897,7 @@ function initAuthListeners() {
 
 
 /* ---------- Navigation ---------- */
-const STEPPER_DISPLAY_ORDER = [1, 4, 2, 3, 5, 6, 7, 8, 9];
+const STEPPER_DISPLAY_ORDER = [1, 4, 2, 3, 10, 5, 6, 7, 8, 9].filter((s) => !HIDDEN_STEPS.has(s));
 
 function buildStepper() {
   $("#stepper").innerHTML = STEPPER_DISPLAY_ORDER.map((stepNum, idx) => {
@@ -907,13 +917,16 @@ function go(n) {
     setLockedUI();
     return;
   }
+  if (isStepHidden(n)) {
+    n = 10;
+  }
   if (!canAccessStep(n)) {
     const roleName = state.user?.role || "Tier 1";
     toast(`Access denied for ${roleName}. Your tier does not include this module.`, true);
     n = 1;
   }
   const isNum = typeof n === "number" && !Number.isNaN(n);
-  if (isNum && n > 1 && n <= 9 && n !== 7 && !state.project) {
+  if (isNum && n > 1 && n <= 10 && n !== 7 && n !== 10 && !state.project) {
     toast("Please upload a drawing first.", true);
     n = 1;
   }
@@ -941,7 +954,7 @@ function go(n) {
       : n === 2 || n === 5 ? "meas"
       : n === 3 || n === 6 ? "mfg"
       : n === 7 ? "quote"
-      : n === 8 || n === 9 ? "quality"
+      : n === 8 || n === 9 || n === 10 ? "quality"
       : "cad";
   $$("#modensisHubs .hub-btn").forEach((b) => {
     const isAst = b.id === "openAssistantBtn";
@@ -951,14 +964,15 @@ function go(n) {
   });
   const titles = [
     "Upload",
-    "Measurement Feasibility Study",
-    "Manufacturing Feasibility Study",
+    "Drawing Ballooning",
+    "Measurement & Manufacturing Feasibility Study",
     "3D Model",
     "GD&T",
     "TFC",
     "Quotation",
     "Inspection Statistics",
     "Inspection Work Standard",
+    "Measurement Calculation",
   ];
   const pageLabel = n === "admin" ? "Admin Panel" : n === "assistant" ? "Nanvi AI Assistant" : (titles[(n || 1) - 1] || "Upload");
   const displayStepNum = isNum ? (STEPPER_DISPLAY_ORDER.indexOf(n) + 1 || n) : n;
@@ -968,17 +982,28 @@ function go(n) {
     ...(n !== "admin" && state.project ? [{ label: state.project.drawing_name, onClick: () => go(4) }] : []),
     { label: isNum ? `Step ${displayStepNum} · ${pageLabel}` : pageLabel },
   ]);
-  if (n === 1) loadHistory();
-  if (n === 2) { renderAnalysis(); renderDims(); }
-  if (n === 3) renderManufacturingFeasibility();
-  if (n === 4) renderPreview();
-  if (n === 5) renderGdtModule();
-  if (n === 6) renderTfcModule();
-  if (n === 7) renderQuotationModule();
-  if (n === 8) renderInspectionStatisticsModule();
-  if (n === 9) { renderInspectionWorkStandardModule(); renderExports(); }
-  if (n === "assistant") initChat();
-  if (n === "admin") initAdminPanel();
+  const runDestination = () => {
+    if (n === 1) loadHistory();
+    if (n === 2) { renderAnalysis(); renderDims(); }
+    if (n === 3) renderManufacturingFeasibility();
+    if (n === 4) renderPreview();
+    if (n === 5) renderGdtModule();
+    if (n === 6) renderTfcModule();
+    if (n === 7) renderQuotationModule();
+    if (n === 8) renderInspectionStatisticsModule();
+    if (n === 9 && !isStepHidden(9)) { renderInspectionWorkStandardModule(); renderExports(); }
+    if (n === 10) {
+      initMetrologyModule({ getProject: () => state.project, getUser: () => state.user, toast });
+      refreshMetrologyWorkspace();
+    }
+    if (n === "assistant") initChat();
+    if (n === "admin") initAdminPanel();
+  };
+  if (typeof hasPendingUniversalSaves === "function" && hasPendingUniversalSaves()) {
+    flushPendingUniversalSaves().finally(runDestination);
+  } else {
+    runDestination();
+  }
 }
 
 document.addEventListener("click", (e) => {
@@ -1015,6 +1040,14 @@ function setProject(p) {
     if (inspState._rebuildTimer) {
       clearTimeout(inspState._rebuildTimer);
       inspState._rebuildTimer = null;
+    }
+    if (typeof universalSyncState !== "undefined") {
+      universalSyncState.mfgDirty = false;
+      universalSyncState.gdtDirty = false;
+      universalSyncState.measDirty = false;
+      if (universalSyncState.mfgTimer) { clearTimeout(universalSyncState.mfgTimer); universalSyncState.mfgTimer = null; }
+      if (universalSyncState.gdtTimer) { clearTimeout(universalSyncState.gdtTimer); universalSyncState.gdtTimer = null; }
+      if (universalSyncState.measTimer) { clearTimeout(universalSyncState.measTimer); universalSyncState.measTimer = null; }
     }
     insp3dState.projectId = null;
     insp3dState.data = null;
@@ -1690,7 +1723,7 @@ async function renderDims() {
         ${showInterp ? `<div class="spec-interp-note">Engineering note: ${esc(interpText)}</div>` : ""}
       </td>
       <td>
-        <input type="text" class="feas-comment-inp pm-ms" value="${esc(r.measurement_system || "")}" style="min-width:160px"/>
+        <input type="text" class="feas-comment-inp pm-ms" list="measSystemSuggestions" value="${esc(r.measurement_system || "")}" placeholder="Type to search or enter tool..." style="min-width:160px"/>
         ${r.measurement_system_assessment ? `<div class="spec-interp-note">${esc(r.measurement_system_assessment)}</div>` : ""}
       </td>
       <td>${renderFeasSelectHtml(r.measurement_feasibility, "pm-meas-status")}</td>
@@ -1699,7 +1732,7 @@ async function renderDims() {
   }).join("") || `<tr><td colspan="7" class="hint" style="padding:18px">No matching parameters in this filter.</td></tr>`;
 }
 
-async function saveMeasurementFeasibility({ rebuild3d = true } = {}) {
+async function saveMeasurementFeasibility({ rebuild3d = true, silentToast = false, keepFocus = false } = {}) {
   const p = state.project;
   if (!p) return null;
   const items = $$("#dimTbl tbody tr[data-pid]").map((tr) => ({
@@ -1710,6 +1743,7 @@ async function saveMeasurementFeasibility({ rebuild3d = true } = {}) {
     measurement_feasibility: $(".pm-meas-status", tr)?.value || "Pending Verification",
     measurement_comments: $(".pm-meas-cmt", tr)?.value || "",
   }));
+  if (!items.length) return null;
   try {
     const res = await api(`/projects/${p.id}/parameters/feasibility`, {
       method: "PUT",
@@ -1717,15 +1751,20 @@ async function saveMeasurementFeasibility({ rebuild3d = true } = {}) {
       body: JSON.stringify({ items }),
     });
     feasState.parameters = res.parameters || [];
-    await renderDims();
+    if (res?.gdt_controls) feasState.gdtControls = res.gdt_controls;
+    if (!keepFocus || !document.activeElement?.closest("#dimTbl")) {
+      await renderDims();
+    }
     let stage3d = null;
     if (rebuild3d) {
       stage3d = await runInspectionBuild3d(true, state.step === 4);
     }
-    toast("Measurement feasibility saved & 3D model updated!");
+    if (!silentToast) {
+      toast("Measurement feasibility saved & synced universally!");
+    }
     return stage3d;
   } catch (e) {
-    toast("Failed to save measurement feasibility: " + (e.message || e), true);
+    if (!silentToast) toast("Failed to save measurement feasibility: " + (e.message || e), true);
     return null;
   }
 }
@@ -3358,8 +3397,32 @@ function renderInspectionReview() {
   updateMeas3dBanner(data.stage3d || (insp3dState.projectId === data.project_id ? insp3dState.data : null));
   updateSelectedCalloutBar(inspState.selectedRowId);
 
-  const typeOpts = ["linear", "diameter", "thread", "radius", "angle", "chamfer", "gdt:position", "surface_finish", "reference", "datum", "note"];
-  const srcOpts = ["existing", "auto", "added", "user", "not_ballooned", "none"];
+  const typeOpts = [
+    "linear",
+    "diameter",
+    "thread",
+    "radius",
+    "angle",
+    "chamfer",
+    "surface_finish",
+    "gdt:position",
+    "gdt:flatness",
+    "gdt:straightness",
+    "gdt:circularity",
+    "gdt:cylindricity",
+    "gdt:parallelism",
+    "gdt:perpendicularity",
+    "gdt:angularity",
+    "gdt:concentricity",
+    "gdt:symmetry",
+    "gdt:profile_line",
+    "gdt:profile_surface",
+    "gdt:circular_runout",
+    "gdt:total_runout",
+    "reference",
+    "datum",
+    "note",
+  ];
   const clsOpts = ["none", "KEY", "SC", "CC"];
   const tbody = $("#inspReviewTbl tbody");
   if (!tbody) return;
@@ -3373,36 +3436,38 @@ function renderInspectionReview() {
     const optsHtml = (typeOpts.includes(curType) ? typeOpts : [curType, ...typeOpts])
       .map((t) => `<option value="${esc(t)}" ${t === curType ? "selected" : ""}>${esc(t)}</option>`)
       .join("");
-    const curSrc = r.source || "existing";
-    const srcOptsHtml = (srcOpts.includes(curSrc) ? srcOpts : [curSrc, ...srcOpts])
-      .map((s) => `<option value="${esc(s)}" ${s === curSrc ? "selected" : ""}>${esc(s)}</option>`)
-      .join("");
     const curCls = r.classification || "none";
     const clsOptsHtml = clsOpts
       .map((c) => `<option value="${esc(c)}" ${c === curCls ? "selected" : ""}>${esc(c)}</option>`)
       .join("");
     const confPct = r.confidence != null ? Math.round(r.confidence * 100) + "%" : "-";
     const flagTip = (r.validation_flags || []).join(", ");
-    return `<tr class="${rowCls}" data-idx="${idx}" data-id="${esc(r.id || "")}">
-      <td>${idx + 1}</td>
-      <td><input class="ir-balloon" value="${esc(r.balloon ?? "")}" style="max-width:58px"/></td>
-      <td><select class="ir-source src-pill ${esc(curSrc)}" style="min-width:78px">${srcOptsHtml}</select></td>
-      <td><select class="ir-class" style="min-width:64px">${clsOptsHtml}</select></td>
-      <td><input class="ir-view" value="${esc(r.view || "")}" style="min-width:86px"/></td>
-      <td><select class="ir-type" data-f="type" style="min-width:96px">${optsHtml}</select></td>
-      <td><input class="ir-char" data-f="characteristic" value="${esc(r.characteristic || "")}" style="min-width:135px"/></td>
-      <td><input class="ir-unit" data-f="unit" list="inspUnitOpts" value="${esc(r.unit || "")}" style="max-width:56px"/></td>
-      <td><input type="number" step="any" class="ir-nom" data-f="nominal" value="${r.nominal ?? ""}" style="max-width:76px"/></td>
-      <td><input type="number" step="any" class="ir-tp" data-f="tol_plus" value="${r.tol_plus ?? ""}" style="max-width:64px"/></td>
-      <td><input type="number" step="any" class="ir-tm" data-f="tol_minus" value="${r.tol_minus ?? ""}" style="max-width:64px"/></td>
-      <td><input type="number" step="any" class="ir-min" data-f="min" value="${r.min ?? ""}" style="max-width:74px"/></td>
-      <td><input type="number" step="any" class="ir-max" data-f="max" value="${r.max ?? ""}" style="max-width:74px"/></td>
-      <td title="${esc(flagTip)}" style="text-align:center"><input type="checkbox" class="ir-rev" ${isLow ? "checked" : ""}/></td>
-      <td class="hint">${confPct}</td>
-      <td><input class="ir-notes" value="${esc(r.notes || "")}" style="min-width:120px"/></td>
+    const serialVal = r.balloon !== null && r.balloon !== undefined && r.balloon !== "" ? r.balloon : (idx + 1);
+    const partDescVal = r.part_description ?? "";
+    const specVal = r.specification != null ? r.specification : (r.characteristic ?? "");
+    const descVal = r.description != null ? r.description : (r.notes ?? "");
+    const rowTip = [
+      flagTip ? `Review: ${flagTip}` : "",
+      r.view ? `View: ${r.view}` : "",
+      r.confidence != null ? `Conf: ${confPct}` : "",
+      r.source ? `Source: ${r.source}` : "",
+    ].filter(Boolean).join(" | ");
+    return `<tr class="${rowCls}" data-idx="${idx}" data-id="${esc(r.id || "")}" title="${esc(rowTip)}">
+      <td><input class="ir-balloon" data-f="balloon" value="${esc(serialVal)}" style="max-width:74px" placeholder="${idx + 1}"/></td>
+      <td><input class="ir-part-desc" data-f="part_description" value="${esc(partDescVal)}" style="min-width:145px" placeholder="Name / Part Description"/></td>
+      <td><select class="ir-type" data-f="type" style="min-width:104px">${optsHtml}</select></td>
+      <td><input class="ir-char" data-f="characteristic" value="${esc(specVal)}" style="min-width:135px" placeholder="Specification"/></td>
+      <td><input class="ir-desc ir-notes" data-f="description" value="${esc(descVal)}" style="min-width:150px" placeholder="Additional details"/></td>
+      <td><select class="ir-class" data-f="classification" style="min-width:78px">${clsOptsHtml}</select></td>
+      <td><input class="ir-unit" data-f="unit" list="inspUnitOpts" value="${esc(r.unit || "")}" style="min-width:56px;max-width:66px"/></td>
+      <td><input type="number" step="any" class="ir-nom" data-f="nominal" value="${r.nominal ?? ""}" style="max-width:78px"/></td>
+      <td><input type="number" step="any" class="ir-tp" data-f="tol_plus" value="${r.tol_plus ?? ""}" style="max-width:66px"/></td>
+      <td><input type="number" step="any" class="ir-tm" data-f="tol_minus" value="${r.tol_minus ?? ""}" style="max-width:66px"/></td>
+      <td><input type="number" step="any" class="ir-min" data-f="min" value="${r.min ?? ""}" style="max-width:76px"/></td>
+      <td><input type="number" step="any" class="ir-max" data-f="max" value="${r.max ?? ""}" style="max-width:76px"/></td>
       <td><button type="button" class="btn sm ir-del" title="Delete row">&times;</button></td>
     </tr>`;
-  }).join("") || `<tr><td colspan="17" class="hint" style="padding:14px">No characteristics extracted yet.</td></tr>`;
+  }).join("") || `<tr><td colspan="13" class="hint" style="padding:14px">No characteristics extracted yet.</td></tr>`;
   if (!$("#inspUnitOpts")) {
     const dl = document.createElement("datalist");
     dl.id = "inspUnitOpts";
@@ -3419,14 +3484,20 @@ function collectInspectionRowsFromDom() {
     const numOrNull = (val) => (val === "" || val == null ? null : +val);
     const typ = $(".ir-type", tr).value;
     const cat = typ === "reference" ? "reference" : typ === "datum" ? "datum" : typ === "note" ? "note" : "inspectable";
+    const specVal = $(".ir-char", tr).value.trim();
+    const descVal = ($(".ir-desc", tr) || $(".ir-notes", tr))?.value.trim() ?? "";
+    const partDescEl = $(".ir-part-desc", tr);
     return {
       id: base.id || null,
       balloon: $(".ir-balloon", tr).value.trim(),
-      source: $(".ir-source", tr).value,
+      parameter: base.parameter ?? base.original_value ?? specVal,
+      part_description: partDescEl ? partDescEl.value.trim() : (base.part_description ?? ""),
+      source: base.source || "existing",
       classification: $(".ir-class", tr).value,
-      view: $(".ir-view", tr).value.trim(),
+      view: base.view ?? "",
       type: typ,
-      characteristic: $(".ir-char", tr).value.trim(),
+      characteristic: specVal,
+      specification: specVal,
       unit: $(".ir-unit", tr).value.trim(),
       nominal: numOrNull($(".ir-nom", tr).value),
       tol_plus: numOrNull($(".ir-tp", tr).value),
@@ -3434,10 +3505,11 @@ function collectInspectionRowsFromDom() {
       min: numOrNull($(".ir-min", tr).value),
       max: numOrNull($(".ir-max", tr).value),
       measured: base.measured ?? null,
-      notes: $(".ir-notes", tr).value.trim(),
+      description: descVal,
+      notes: descVal,
       category: cat,
       confidence: base.confidence ?? 1.0,
-      needs_review: Boolean($(".ir-rev", tr)?.checked),
+      needs_review: Boolean(base.needs_review),
       bbox: base.bbox || null,
       balloon_bbox: base.balloon_bbox || null,
       action: base.action || null,
@@ -3545,10 +3617,14 @@ async function saveAndRegenerateInspection({ keepFocus = false, silentToast = fa
       if ($("#dlInspJsonBtn") && data.urls?.json) $("#dlInspJsonBtn").href = data.urls.json;
       updateMeas3dBanner(data.stage3d);
     }
+    // Universally refresh Unified Feasibility table, Measurement table & downstream state after Review table edit
+    renderManufacturingFeasibility({ skipReloadInspection: true, keepFocus: true }).catch(() => {});
+    renderDims().catch(() => {});
+    if (state.step === 5) renderGdtModule().catch(() => {});
     refresh().catch(() => {});
     if (!silentToast) {
       const builtMsg = data.stage3d?.build3d?.ok ? " & rebuilt 3D model from table" : "";
-      toast(`Saved edits${builtMsg}, regenerated Excel/PDF & stored ${data.feedback_saved || 0} YOLO feedback sample(s)!`);
+      toast(`Saved edits${builtMsg}, synced universally across app & stored ${data.feedback_saved || 0} YOLO feedback sample(s)!`);
     }
     return data;
   } catch (e) {
@@ -3562,6 +3638,34 @@ if ($("#inspReviewTbl")) {
     const tr = e.target.closest("tr[data-idx]");
     if (!tr) return;
     inspState.dirty = true;
+    if (e.target.classList.contains("ir-part-desc") || e.target.classList.contains("ir-char")) {
+      const idx = +tr.dataset.idx;
+      const rowId = tr.dataset.id || inspState.rows[idx]?.id || "";
+      const val = e.target.value;
+      const mfTr = rowId
+        ? ($(`#mfgFeasTbl tbody tr[data-insp-id="${CSS.escape(rowId)}"]`) || $(`#mfgFeasTbl tbody tr[data-pkey="${CSS.escape("boc_" + rowId)}"]`))
+        : null;
+      const fp = rowId
+        ? (feasState.parameters || []).find((x) => x.inspection_row_id === rowId || x.parameter_key === `boc_${rowId}`)
+        : null;
+      if (e.target.classList.contains("ir-part-desc")) {
+        if (inspState.rows[idx]) inspState.rows[idx].part_description = val;
+        const mfInp = mfTr ? $(".mf-pdesc", mfTr) : null;
+        if (mfInp && mfInp.value !== val) mfInp.value = val;
+        if (fp) fp.parameter_description = val;
+      } else if (e.target.classList.contains("ir-char")) {
+        if (inspState.rows[idx]) {
+          inspState.rows[idx].characteristic = val;
+          inspState.rows[idx].specification = val;
+        }
+        const mfSpec = mfTr ? $(".spec-immutable", mfTr) : null;
+        if (mfSpec && mfSpec.textContent !== val) mfSpec.textContent = val;
+        if (fp) {
+          fp.original_value = val;
+          fp.specification = val;
+        }
+      }
+    }
     const nomEl = $(".ir-nom", tr), tpEl = $(".ir-tp", tr), tmEl = $(".ir-tm", tr), mnEl = $(".ir-min", tr), mxEl = $(".ir-max", tr);
     const nom = nomEl && nomEl.value !== "" ? +nomEl.value : null;
     const tp = tpEl && tpEl.value !== "" ? +tpEl.value : null;
@@ -3785,7 +3889,11 @@ if ($("#inspConfirmAddBalloonBtn")) {
       bVal = String(maxNum + 1);
     }
     row.balloon = /^\d+$/.test(bVal) ? parseInt(bVal, 10) : bVal;
-    if (vStr) row.characteristic = vStr;
+    if (vStr) {
+      row.characteristic = vStr;
+      row.specification = vStr;
+      if (!row.parameter) row.parameter = vStr;
+    }
     row.type = tStr;
     row.category = tStr === "note" ? "note" : (tStr === "reference" && !bVal ? "reference" : "inspectable");
     row.source = "added";
@@ -3815,6 +3923,42 @@ if ($("#inspCanvasModeSeg")) {
 }
 window.addEventListener("resize", syncInspCanvasSize);
 
+function setBallooningFullDiagram(full) {
+  const grid = $("#ballooningGrid");
+  const toggleBtn = $("#toggleGeomPaneBtn");
+  if (!grid) return;
+  const isFull = Boolean(full);
+  grid.classList.toggle("ballooning-full", isFull);
+  if (toggleBtn) {
+    toggleBtn.innerHTML = isFull
+      ? `<span class="material-symbols-outlined" aria-hidden="true">close_fullscreen</span> Show Geometry Table`
+      : `<span class="material-symbols-outlined" aria-hidden="true">open_in_full</span> Full Page Diagram`;
+    toggleBtn.setAttribute("aria-pressed", String(isFull));
+  }
+  try {
+    localStorage.setItem("nanvi_ballooning_full", isFull ? "1" : "0");
+  } catch { /* ignore storage errors */ }
+  requestAnimationFrame(() => {
+    syncInspCanvasSize();
+    window.dispatchEvent(new Event("resize"));
+  });
+}
+
+if ($("#minimizeGeomPaneBtn")) {
+  $("#minimizeGeomPaneBtn").onclick = () => setBallooningFullDiagram(true);
+}
+if ($("#toggleGeomPaneBtn")) {
+  $("#toggleGeomPaneBtn").onclick = () => {
+    const isFull = $("#ballooningGrid")?.classList.contains("ballooning-full");
+    setBallooningFullDiagram(!isFull);
+  };
+}
+try {
+  if (localStorage.getItem("nanvi_ballooning_full") === "1") {
+    setBallooningFullDiagram(true);
+  }
+} catch { /* ignore */ }
+
 if ($("#inspAddRowBtn")) {
   $("#inspAddRowBtn").onclick = async () => {
     inspState.rows = collectInspectionRowsFromDom();
@@ -3826,26 +3970,42 @@ if ($("#inspAddRowBtn")) {
     const nomV = nomRaw === "" ? null : +nomRaw;
     const tpV = tpRaw === "" ? null : +tpRaw;
     const tmV = tmRaw === "" ? null : +tmRaw;
+    const rawBal = ($("#inspAddBalloon")?.value || "").trim();
+    const nextBal = inspState.rows.reduce((mx, r) => {
+      const n = parseInt(String(r.balloon || ""), 10);
+      return Number.isFinite(n) && n > mx ? n : mx;
+    }, 0) + 1;
+    const specInput = ($("#inspAddChar")?.value || "").trim();
+    const specVal = specInput || `${nomRaw || "0"}`;
+    const partDescVal = ($("#inspAddPartDesc")?.value || "").trim();
+    const descVal = ($("#inspAddDesc")?.value || "").trim();
     inspState.rows.push({
       id: null,
-      balloon: $("#inspAddBalloon").value.trim(),
+      balloon: rawBal || String(nextBal),
+      parameter: specVal,
+      part_description: partDescVal,
       source: "added",
       classification: $("#inspAddClass")?.value || "none",
-      view: $("#inspAddView").value.trim() || "Front View",
+      view: "",
       type: typ,
-      characteristic: $("#inspAddChar").value.trim() || `${nomRaw || "0"}`,
+      characteristic: specVal,
+      specification: specVal,
       unit: $("#inspAddUnit").value,
       nominal: nomV,
       tol_plus: tpV,
       tol_minus: tmV,
       min: nomV != null && tmV != null ? nomV - tmV : null,
       max: nomV != null && tpV != null ? nomV + tpV : null,
-      notes: "Added by reviewer",
+      description: descVal,
+      notes: descVal,
       category: cat,
       confidence: 1.0,
       needs_review: false,
       action: "add",
     });
+    if ($("#inspAddBalloon")) $("#inspAddBalloon").value = "";
+    if ($("#inspAddPartDesc")) $("#inspAddPartDesc").value = "";
+    if ($("#inspAddDesc")) $("#inspAddDesc").value = "";
     $("#inspAddChar").value = $("#inspAddNom").value = $("#inspAddTolP").value = $("#inspAddTolM").value = "";
     await saveAndRegenerateInspection();
   };
@@ -4220,8 +4380,176 @@ $("#projHistSearch")?.addEventListener("input", (e) => {
 /* ---------- 3b, 5, 6, 7, 8, 9. Manufacturing Feasibility, GD&T, TFC, Quotation, Statistics & Work Standard ---------- */
 let currentIntelData = null;
 
-async function renderManufacturingFeasibility() {
-  loadInspectionReview();
+// Universal auto-save state so any column edit in Manufacturing Feasibility, Measurement Feasibility,
+// Review table, or GD&T persists immediately across the total application and stays endlessly re-enterable.
+const universalSyncState = {
+  mfgDirty: false,
+  mfgTimer: null,
+  gdtDirty: false,
+  gdtTimer: null,
+  measDirty: false,
+  measTimer: null,
+};
+
+function hasPendingUniversalSaves() {
+  return Boolean(
+    inspState.dirty ||
+    inspState._rebuildTimer ||
+    universalSyncState.mfgDirty ||
+    universalSyncState.mfgTimer ||
+    universalSyncState.gdtDirty ||
+    universalSyncState.gdtTimer ||
+    universalSyncState.measDirty ||
+    universalSyncState.measTimer
+  );
+}
+
+async function flushPendingUniversalSaves() {
+  const tasks = [];
+  if (inspState.dirty || inspState._rebuildTimer) {
+    if (inspState._rebuildTimer) {
+      clearTimeout(inspState._rebuildTimer);
+      inspState._rebuildTimer = null;
+    }
+    if (state.project && $("#inspReviewTbl tbody tr[data-idx]")) {
+      tasks.push(saveAndRegenerateInspection({ keepFocus: false, silentToast: true }).catch(() => null));
+    } else {
+      inspState.dirty = false;
+    }
+  }
+  if (universalSyncState.mfgDirty || universalSyncState.mfgTimer) {
+    if (universalSyncState.mfgTimer) {
+      clearTimeout(universalSyncState.mfgTimer);
+      universalSyncState.mfgTimer = null;
+    }
+    if (state.project && $("#mfgFeasTbl tbody tr[data-pid]")) {
+      tasks.push(saveManufacturingFeasibility({ silentToast: true, keepFocus: false }).catch(() => null));
+    } else {
+      universalSyncState.mfgDirty = false;
+    }
+  }
+  if (universalSyncState.gdtDirty || universalSyncState.gdtTimer) {
+    if (universalSyncState.gdtTimer) {
+      clearTimeout(universalSyncState.gdtTimer);
+      universalSyncState.gdtTimer = null;
+    }
+    if (state.project && $("#gdtControlsTbl tbody tr[data-gid]")) {
+      tasks.push(saveGdtFeasibility({ silentToast: true, keepFocus: false }).catch(() => null));
+    } else {
+      universalSyncState.gdtDirty = false;
+    }
+  }
+  if (universalSyncState.measDirty || universalSyncState.measTimer) {
+    if (universalSyncState.measTimer) {
+      clearTimeout(universalSyncState.measTimer);
+      universalSyncState.measTimer = null;
+    }
+    if (state.project && $("#dimTbl tbody tr[data-pid]")) {
+      tasks.push(saveMeasurementFeasibility({ rebuild3d: false, silentToast: true, keepFocus: false }).catch(() => null));
+    } else {
+      universalSyncState.measDirty = false;
+    }
+  }
+  if (tasks.length) {
+    await Promise.all(tasks);
+  }
+}
+
+function updateMfgFeasBadge(params) {
+  const list = params || feasState.parameters || [];
+  const yesM = list.filter((x) => x.manufacturing_feasibility === "Yes").length;
+  const noM = list.filter((x) => x.manufacturing_feasibility === "No").length;
+  const pendM = list.filter((x) => x.manufacturing_feasibility === "Pending Verification").length;
+  const yesMeas = list.filter((x) => x.measurement_feasibility === "Yes").length;
+  const noMeas = list.filter((x) => x.measurement_feasibility === "No").length;
+  const pendMeas = list.filter((x) => x.measurement_feasibility === "Pending Verification").length;
+  if ($("#mfgFeasCountBadge")) {
+    $("#mfgFeasCountBadge").textContent = `Meas Yes: ${yesMeas} | Mfg Yes: ${yesM} / No: ${noM} / Pending: ${pendM}`;
+  }
+  if ($("#mfgEgfTabPill")) {
+    const rowCount = (currentEgf01 && currentEgf01.project_id === state.project?.id)
+      ? (currentEgf01.summary?.total_rows ?? list.length)
+      : list.length;
+    $("#mfgEgfTabPill").textContent = `${rowCount} Rows`;
+  }
+  if ($("#mfgEgfQuickStatus")) {
+    $("#mfgEgfQuickStatus").textContent = `Mfg Y:${yesM} N:${noM} P:${pendM} · Meas Y:${yesMeas} N:${noMeas} P:${pendMeas}`;
+    $("#mfgEgfQuickStatus").className = `badge ${noM > 0 || noMeas > 0 ? "bad" : (pendM === 0 && pendMeas === 0 && list.length > 0 ? "ok" : "warn")}`;
+  }
+}
+
+let currentMfgSubTab = "characteristics";
+
+async function switchMfgSubTab(tabName = "characteristics", { skipFlush = false } = {}) {
+  const valid = ["characteristics", "feasibility", "egf01"];
+  const target = valid.includes(tabName) ? tabName : "characteristics";
+  if (!skipFlush && typeof hasPendingUniversalSaves === "function" && hasPendingUniversalSaves()) {
+    await flushPendingUniversalSaves().catch(() => null);
+  }
+  currentMfgSubTab = target;
+  $$("#mfgSubTabs [data-mfg-tab]").forEach((btn) => {
+    const active = btn.dataset.mfgTab === target;
+    btn.classList.toggle("on", active);
+    btn.setAttribute("aria-selected", String(active));
+  });
+  $$("[data-mfg-pane]").forEach((pane) => {
+    pane.hidden = pane.dataset.mfgPane !== target;
+  });
+  if (target === "egf01") {
+    await renderEgf01Report(false);
+  } else if (target === "feasibility" && state.project) {
+    await renderManufacturingFeasibility({ skipReloadInspection: true, keepFocus: false });
+  } else if (target === "characteristics" && state.project) {
+    if (!inspState.rows?.length) loadInspectionReview();
+  }
+}
+
+$("#mfgSubTabs")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("button[data-mfg-tab]");
+  if (btn) switchMfgSubTab(btn.dataset.mfgTab);
+});
+
+document.addEventListener("click", (e) => {
+  const gotoBtn = e.target.closest("[data-mfg-goto]");
+  if (gotoBtn) {
+    switchMfgSubTab(gotoBtn.dataset.mfgGoto);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+});
+
+$("#mfgEgfQuickEditBtn")?.addEventListener("click", () => switchMfgSubTab("egf01"));
+
+$("#openEgfFromStatsBtn")?.addEventListener("click", () => {
+  go(3);
+  setTimeout(() => switchMfgSubTab("egf01"), 60);
+});
+
+async function openEgf01PreviewWithSync() {
+  if (!state.project) return;
+  if (typeof hasPendingUniversalSaves === "function" && hasPendingUniversalSaves()) {
+    await flushPendingUniversalSaves().catch(() => null);
+  }
+  openPdfPreviewModal(
+    `EG-F-01 Feasibility Report — ${state.project.drawing_name}`,
+    `${API}/projects/${state.project.id}/feasibility-report/export/pdf?t=${Date.now()}`,
+    `EG-F-01_${state.project.drawing_name || "Report"}.pdf`
+  );
+}
+
+async function downloadEgf01WithSync(format) {
+  if (!state.project) return;
+  if (typeof hasPendingUniversalSaves === "function" && hasPendingUniversalSaves()) {
+    await flushPendingUniversalSaves().catch(() => null);
+  }
+  window.open(`${API}/projects/${state.project.id}/feasibility-report/export/${format}`, "_blank");
+}
+
+$("#mfgEgfQuickPreviewBtn")?.addEventListener("click", openEgf01PreviewWithSync);
+$("#mfgEgfQuickExcelBtn")?.addEventListener("click", () => downloadEgf01WithSync("excel"));
+$("#mfgEgfQuickPdfBtn")?.addEventListener("click", () => downloadEgf01WithSync("pdf"));
+
+async function renderManufacturingFeasibility({ skipReloadInspection = false, keepFocus = false } = {}) {
+  if (!skipReloadInspection) loadInspectionReview();
   const p = state.project;
   if (!p) return;
   const [paramsRes, intelRes] = await Promise.all([
@@ -4232,104 +4560,227 @@ async function renderManufacturingFeasibility() {
   feasState.parameters = params;
   if (intelRes) currentIntelData = intelRes;
 
-  const yesM = params.filter((x) => x.manufacturing_feasibility === "Yes").length;
-  const noM = params.filter((x) => x.manufacturing_feasibility === "No").length;
-  const pendM = params.filter((x) => x.manufacturing_feasibility === "Pending Verification").length;
-  const yesMeas = params.filter((x) => x.measurement_feasibility === "Yes").length;
-  if ($("#mfgFeasCountBadge")) $("#mfgFeasCountBadge").textContent = `Meas Yes: ${yesMeas} | Mfg Yes: ${yesM} / No: ${noM} / Pending: ${pendM}`;
+  updateMfgFeasBadge(params);
+  if (currentMfgSubTab === "egf01" && !keepFocus) {
+    renderEgf01Report(false).catch(() => {});
+  }
 
   const tbody = $("#mfgFeasTbl tbody");
   if (!tbody) return;
-  tbody.innerHTML = params.map((r) => `
-    <tr data-pid="${esc(r.id)}" data-pkey="${esc(r.parameter_key || r.parameter || "")}">
-      <td><b>${esc(r.serial_number)}</b></td>
-      <td style="min-width:170px">${esc(r.parameter_description || r.parameter || "")}</td>
-      <td><span class="spec-immutable">${esc(r.original_value || "")}</span></td>
-      <td><input type="text" class="feas-comment-inp mf-msys" value="${esc(r.measurement_system || "")}" style="min-width:190px"/></td>
+  if (keepFocus && document.activeElement?.closest("#mfgFeasTbl")) {
+    return;
+  }
+  tbody.innerHTML = params.map((r) => {
+    const inspId = r.inspection_row_id || (String(r.parameter_key || "").startsWith("boc_") ? String(r.parameter_key).slice(4) : "");
+    return `
+    <tr data-pid="${esc(r.id)}" data-pkey="${esc(r.parameter_key || r.parameter || "")}" data-insp-id="${esc(inspId)}">
+      <td><b>${esc(r.balloon_number || r.serial_number)}</b></td>
+      <td style="min-width:170px"><input type="text" class="feas-comment-inp mf-pdesc" value="${esc(r.parameter_description || "")}" placeholder="Name / Part Description..." style="min-width:165px"/></td>
+      <td><span class="spec-immutable" title="${esc(r.original_value || "")}">${esc(r.original_value || "")}</span></td>
+      <td><input type="text" class="feas-comment-inp mf-msys" list="measSystemSuggestions" value="${esc(r.measurement_system || "")}" placeholder="Type to search or enter tool..." style="min-width:190px"/></td>
       <td>${renderFeasSelectHtml(r.measurement_feasibility, "mf-mstatus")}</td>
       <td><textarea rows="2" class="feas-comment-inp mf-mcmt" placeholder="Gauge / MSA notes...">${esc(r.measurement_comments || "")}</textarea></td>
-      <td><input type="text" class="feas-comment-inp mf-proc" value="${esc(r.manufacturing_process || "")}" style="min-width:190px"/></td>
+      <td><input type="text" class="feas-comment-inp mf-proc" list="mfgProcessSuggestions" value="${esc(r.manufacturing_process || "")}" placeholder="Type to search or enter process..." style="min-width:190px"/></td>
       <td>${renderFeasSelectHtml(r.manufacturing_feasibility, "mf-status")}</td>
       <td><textarea rows="2" class="feas-comment-inp mf-cmt" placeholder="Tooling, fixture, machine limits...">${esc(r.manufacturing_comments || "")}</textarea></td>
     </tr>
-  `).join("") || `<tr><td colspan="9" class="hint" style="padding:14px">Upload a drawing to review unified measurement &amp; manufacturing feasibility per parameter.</td></tr>`;
+  `;
+  }).join("") || `<tr><td colspan="9" class="hint" style="padding:14px">Upload a drawing to review unified measurement &amp; manufacturing feasibility per parameter.</td></tr>`;
 }
+
+function collectMfgFeasItemsFromDom() {
+  return $$("#mfgFeasTbl tbody tr[data-pid]").map((tr) => ({
+    id: tr.dataset.pid,
+    parameter_key: tr.dataset.pkey,
+    parameter_description: ($(".mf-pdesc", tr)?.value || "").trim(),
+    measurement_system: ($(".mf-msys", tr)?.value || "").trim(),
+    measurement_feasibility: $(".mf-mstatus", tr)?.value || "Pending Verification",
+    measurement_comments: $(".mf-mcmt", tr)?.value || "",
+    manufacturing_process: ($(".mf-proc", tr)?.value || "").trim(),
+    manufacturing_feasibility: $(".mf-status", tr)?.value || "Pending Verification",
+    manufacturing_comments: $(".mf-cmt", tr)?.value || "",
+  }));
+}
+
+async function saveManufacturingFeasibility({ silentToast = false, keepFocus = false } = {}) {
+  const p = state.project;
+  if (!p) return null;
+  if (universalSyncState.mfgTimer) {
+    clearTimeout(universalSyncState.mfgTimer);
+    universalSyncState.mfgTimer = null;
+  }
+  const items = collectMfgFeasItemsFromDom();
+  if (!items.length) {
+    universalSyncState.mfgDirty = false;
+    return null;
+  }
+  try {
+    const res = await api(`/projects/${p.id}/parameters/feasibility`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    });
+    universalSyncState.mfgDirty = false;
+    if (res?.parameters) {
+      feasState.parameters = res.parameters;
+      updateMfgFeasBadge(res.parameters);
+    }
+    if (res?.gdt_controls) {
+      feasState.gdtControls = res.gdt_controls;
+      if ($("#gdtControlsTbl tbody") && !document.activeElement?.closest("#gdtControlsTbl")) {
+        renderGdtTableRows(res.gdt_controls);
+      }
+    }
+    if (!keepFocus) {
+      await renderManufacturingFeasibility({ skipReloadInspection: true, keepFocus: false });
+    }
+    renderDims().catch(() => {});
+    if (!silentToast) {
+      toast("Unified Measurement & Manufacturing feasibility decisions synced across entire application!");
+    }
+    return res;
+  } catch (e) {
+    if (!silentToast) toast("Save feasibility failed: " + (e.message || e), true);
+    return null;
+  }
+}
+
+function scheduleMfgFeasAutoSave(immediate = false) {
+  universalSyncState.mfgDirty = true;
+  if (universalSyncState.mfgTimer) {
+    clearTimeout(universalSyncState.mfgTimer);
+    universalSyncState.mfgTimer = null;
+  }
+  universalSyncState.mfgTimer = setTimeout(() => {
+    universalSyncState.mfgTimer = null;
+    saveManufacturingFeasibility({ silentToast: true, keepFocus: true });
+  }, immediate ? 120 : 550);
+}
+
+$("#mfgFeasTbl")?.addEventListener("input", (e) => {
+  const tr = e.target.closest("tr[data-pid]");
+  if (!tr) return;
+  if (e.target.classList.contains("mf-pdesc")) {
+    const val = e.target.value;
+    const inspId = tr.dataset.inspId || (String(tr.dataset.pkey || "").startsWith("boc_") ? String(tr.dataset.pkey).slice(4) : "");
+    const fp = (feasState.parameters || []).find((x) => x.id === tr.dataset.pid);
+    if (fp) fp.parameter_description = val;
+    if (inspId) {
+      const inspTr = $(`#inspReviewTbl tbody tr[data-id="${CSS.escape(inspId)}"]`);
+      const inspInp = inspTr ? $(".ir-part-desc", inspTr) : null;
+      if (inspInp && inspInp.value !== val) inspInp.value = val;
+      const ir = (inspState.rows || []).find((x) => x.id === inspId);
+      if (ir) ir.part_description = val;
+    }
+  }
+  scheduleMfgFeasAutoSave(false);
+});
+
+$("#mfgFeasTbl")?.addEventListener("change", (e) => {
+  const tr = e.target.closest("tr[data-pid]");
+  if (!tr) return;
+  scheduleMfgFeasAutoSave(true);
+});
+
+$("#dimTbl")?.addEventListener("input", (e) => {
+  if (!e.target.closest("tr[data-pid]")) return;
+  universalSyncState.measDirty = true;
+  if (universalSyncState.measTimer) clearTimeout(universalSyncState.measTimer);
+  universalSyncState.measTimer = setTimeout(() => {
+    universalSyncState.measTimer = null;
+    universalSyncState.measDirty = false;
+    saveMeasurementFeasibility({ rebuild3d: false, silentToast: true, keepFocus: true });
+  }, 600);
+});
+
+$("#dimTbl")?.addEventListener("change", (e) => {
+  if (!e.target.closest("tr[data-pid]")) return;
+  universalSyncState.measDirty = true;
+  if (universalSyncState.measTimer) clearTimeout(universalSyncState.measTimer);
+  universalSyncState.measTimer = setTimeout(() => {
+    universalSyncState.measTimer = null;
+    universalSyncState.measDirty = false;
+    saveMeasurementFeasibility({ rebuild3d: false, silentToast: true, keepFocus: true });
+  }, 150);
+});
 
 $("#mfgFeasSearch")?.addEventListener("input", (e) => {
   const q = (e.target.value || "").trim().toLowerCase();
   $$("#mfgFeasTbl tbody tr[data-pid]").forEach((tr) => {
-    const txt = tr.textContent + " " + [...tr.querySelectorAll("input")].map((i) => i.value).join(" ");
+    const txt = tr.textContent + " " + [...tr.querySelectorAll("input,textarea")].map((i) => i.value).join(" ");
     tr.style.display = !q || txt.toLowerCase().includes(q) ? "" : "none";
   });
 });
 
 if ($("#saveMfgFeasBtn")) {
-  $("#saveMfgFeasBtn").onclick = async () => {
-    const p = state.project;
-    if (!p) return;
-    const items = $$("#mfgFeasTbl tbody tr[data-pid]").map((tr) => ({
-      id: tr.dataset.pid,
-      parameter_key: tr.dataset.pkey,
-      measurement_system: $(".mf-msys", tr)?.value || "",
-      measurement_feasibility: $(".mf-mstatus", tr)?.value || "Pending Verification",
-      measurement_comments: $(".mf-mcmt", tr)?.value || "",
-      manufacturing_process: $(".mf-proc", tr)?.value || "",
-      manufacturing_feasibility: $(".mf-status", tr)?.value || "Pending Verification",
-      manufacturing_comments: $(".mf-cmt", tr)?.value || "",
-    }));
-    try {
-      await api(`/projects/${p.id}/parameters/feasibility`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ items }),
-      });
-      await renderManufacturingFeasibility();
-      await renderDims();
-      toast("Unified Measurement & Manufacturing feasibility decisions saved!");
-    } catch (e) {
-      toast("Save feasibility failed: " + (e.message || e), true);
-    }
-  };
+  $("#saveMfgFeasBtn").onclick = () => saveManufacturingFeasibility({ silentToast: false, keepFocus: false });
 }
 
-function renderGdtTableRows(controls) {
-  const gdtTbl = $("#gdtControlsTbl tbody");
-  if (!gdtTbl) return;
-  feasState.gdtControls = controls || [];
+// Strict ASME Y14.5 / ISO 1101 GD&T validation (ONLY the 14 geometric characteristics allowed)
+const GDT_NON_ALLOWED_RE = /[↔↕↧↓√⌴⌵±]|\b(?:ra|rz|rp|rt)\s*[≤<=]?\s*\d/i;
+const GDT_ALLOWED_SYMBOL_OR_KEYWORD_RE =
+  /[⎯⏤⏥○◯⌭∥⫽⟂⊥∠⌖◎⌯⌒⌓↗⌰]|^\s*\[?\s*—\s*(?:\|\s*|\s+)(?:[Ø⌀@]\s*)?\d|\b(?:straightness|flatness|circularity|roundness|cylindricity|parallelism|parallel|perpendicularity|perpendicular|perp|angularity|true\s+position|position|pos|concentricity|coaxiality|coaxial|symmetry|profile\s+of\s+a\s+(?:line|surface)|(?:line|surface)\s+profile|(?:circular|total)\s+runout|runout)\b|(?:^|[\[\|\s])(?:\/\/|_\|_|\[_\]|\(\+\)|\(\(O\)\)|=\|=|\/O\/)/i;
 
-  const yesG = controls.filter((c) => c.engineer_achievable === "Yes").length;
-  const noG = controls.filter((c) => c.engineer_achievable === "No").length;
-  const pendG = controls.filter((c) => c.engineer_achievable !== "Yes" && c.engineer_achievable !== "No").length;
+function isStrictGdtCalloutText(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return false;
+  if (GDT_NON_ALLOWED_RE.test(s)) return false;
+  if (s.includes("°") && !s.includes("|") && !/\bangularity\b/i.test(s)) return false;
+  return GDT_ALLOWED_SYMBOL_OR_KEYWORD_RE.test(s);
+}
+
+function updateGdtSyncBadge(controls, statusLabel = "GD&T Only · Synced") {
+  const list = controls || feasState.gdtControls || [];
+  const yesG = list.filter((c) => c.engineer_achievable === "Yes").length;
+  const noG = list.filter((c) => c.engineer_achievable === "No").length;
+  const pendG = list.filter((c) => c.engineer_achievable !== "Yes" && c.engineer_achievable !== "No").length;
   if ($("#gdtFeasCountBadge")) {
     $("#gdtFeasCountBadge").textContent = `Yes: ${yesG} | No: ${noG} | Pending: ${pendG}`;
   }
+  if ($("#gdtSyncBadge")) {
+    $("#gdtSyncBadge").textContent = `${statusLabel} (${list.length} GD&T · Y:${yesG} N:${noG} P:${pendG})`;
+  }
+}
 
-  gdtTbl.innerHTML = controls.map((ctrl) => {
+function renderGdtTableRows(controls, { keepFocus = false } = {}) {
+  const gdtTbl = $("#gdtControlsTbl tbody");
+  if (!gdtTbl) return;
+  const validList = controls || [];
+  feasState.gdtControls = validList;
+
+  updateGdtSyncBadge(validList);
+  if (keepFocus && document.activeElement?.closest("#gdtControlsTbl")) {
+    return;
+  }
+
+  gdtTbl.innerHTML = validList.map((ctrl) => {
     const datums = Array.isArray(ctrl.datums) ? ctrl.datums : [];
     const specTxt = ctrl.original_value || ctrl.raw || `${ctrl.symbol || ""} ${ctrl.tolerance_zone || ""}`.trim();
     const tolZone = ctrl.tolerance_zone || (ctrl.tolerance != null ? `${Number(ctrl.tolerance).toFixed(3)} mm` : "Unspecified");
     const cid = ctrl.id || ctrl.characteristic_key || "";
     const ckey = ctrl.characteristic_key || "";
+    const linkedPid = ctrl.linked_param_id || "";
+    const instVal = ctrl.inspection_instrument || ctrl.inspection || "";
     return `
-      <tr data-gid="${esc(cid)}" data-gkey="${esc(ckey)}">
+      <tr data-gid="${esc(cid)}" data-gkey="${esc(ckey)}" data-linked-pid="${esc(linkedPid)}">
         <td><span class="badge in-draw">${esc(ctrl.category || "Location")}</span></td>
         <td style="font-size:18px;font-weight:bold;color:var(--acc);">${esc(ctrl.symbol || "⌖")}</td>
         <td><b>${esc(ctrl.control_name || ctrl.name || "Position")}</b></td>
         <td><span class="spec-immutable" title="Original GD&T specification">${esc(specTxt)}</span></td>
         <td><code>${esc(tolZone)}</code></td>
         <td><span class="badge ${ctrl.modifier === "MMC" ? "ok" : "pt"}">${esc(ctrl.modifier || "RFS")}</span></td>
-        <td>${datums.length ? datums.map((d) => `<b style="padding:2px 6px;background:var(--panel2);border:1px solid var(--line);border-radius:4px;margin-right:3px;">${esc(d)}</b>`).join("") : `<span class="mut">${["Form", "Surface Texture", "Form / Edge", "Linear Size", "Linear / Depth", "Size / Hole", "Thread / Size"].includes(ctrl.category) ? "N/A (Size/Form)" : "None (Form)"}</span>`}</td>
-        <td class="hint">${esc(ctrl.inspection_instrument || ctrl.inspection || "CMM / Dial Indicator")}</td>
+        <td>${datums.length ? datums.map((d) => `<b style="padding:2px 6px;background:var(--panel2);border:1px solid var(--line);border-radius:4px;margin-right:3px;">${esc(d)}</b>`).join("") : `<span class="mut">${ctrl.category === "Form" || ctrl.category === "Profile" ? "None (Form/Profile)" : "Missing Datum"}</span>`}</td>
+        <td><input type="text" class="feas-comment-inp gdt-eng-inst" list="measSystemSuggestions" value="${esc(instVal)}" placeholder="Select or type instrument..." style="min-width:170px"/></td>
         <td>${renderSysAssessHtml(ctrl.system_achievable, ctrl.system_reason)}</td>
         <td>${renderFeasSelectHtml(ctrl.engineer_achievable, "gdt-eng-status")}</td>
         <td><textarea rows="2" class="feas-comment-inp gdt-eng-cmt" placeholder="Machining / fixture / metrology notes...">${esc(ctrl.engineer_comments || "")}</textarea></td>
       </tr>
     `;
-  }).join("") || `<tr><td colspan="11" class="hint" style="padding:18px">No explicit GD&amp;T Feature Control Frames detected in this drawing. Use <b>+ Evaluate GD&amp;T Callout</b> above to add and evaluate a GD&amp;T characteristic against machining capabilities.</td></tr>`;
+  }).join("") || `<tr><td colspan="11" class="hint" style="padding:18px">No GD&amp;T Feature Control Frames detected in this drawing. Only ASME Y14.5 / ISO 1101 GD&amp;T symbols (⎯ ⏥ ○ ⌭ ⌒ ⌓ ∠ ⊥ ∥ ⌖ ◎ ⌯ ↗ ⌰) are allowed here &mdash; use <b>+ Evaluate GD&amp;T Callout</b> above to add one.</td></tr>`;
 
   if ($("#gdtProcessConstraintsBody")) {
-    $("#gdtProcessConstraintsBody").innerHTML = controls.length
-      ? controls.map((c) => `
+    $("#gdtProcessConstraintsBody").innerHTML = validList.length
+      ? validList.map((c) => `
           <div style="padding:8px 0;border-bottom:1px solid var(--line)">
             <b>${esc(c.symbol || "⌖")} ${esc(c.control_name || c.name)}</b> (<code>${esc(c.original_value || "")}</code>)<br/>
             <span class="hint"><b>Process:</b> ${esc(c.recommended_process || "-")} | <b>Machine Capability:</b> ${esc(c.machine_capability || "-")}</span><br/>
@@ -4390,48 +4841,125 @@ async function renderGdtModule() {
 }
 const renderIntelligence = renderGdtModule;
 
-async function saveGdtFeasibility() {
+async function saveGdtFeasibility({ silentToast = false, keepFocus = false } = {}) {
   const p = state.project;
-  if (!p) return;
+  if (!p) return null;
+  if (universalSyncState.gdtTimer) {
+    clearTimeout(universalSyncState.gdtTimer);
+    universalSyncState.gdtTimer = null;
+  }
   const items = $$("#gdtControlsTbl tbody tr[data-gid]").map((tr) => ({
     id: tr.dataset.gid,
     characteristic_key: tr.dataset.gkey,
     engineer_achievable: $(".gdt-eng-status", tr)?.value || "Pending Verification",
     engineer_comments: $(".gdt-eng-cmt", tr)?.value || "",
+    inspection_instrument: ($(".gdt-eng-inst", tr)?.value ?? "").trim(),
   }));
+  if (!items.length) {
+    universalSyncState.gdtDirty = false;
+    return null;
+  }
   try {
     const res = await api(`/projects/${p.id}/gdt/feasibility`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ items }),
     });
-    renderGdtTableRows(res.gdt_controls || []);
-    toast("GD&T feasibility decisions & engineer comments saved!");
+    universalSyncState.gdtDirty = false;
+    if (res?.parameters) {
+      feasState.parameters = res.parameters;
+      updateMfgFeasBadge(res.parameters);
+    }
+    renderGdtTableRows(res.gdt_controls || [], { keepFocus });
+    if (!silentToast) {
+      toast("GD&T decisions & comments synced across entire application!");
+    }
+    return res;
   } catch (err) {
-    toast(`Failed to save GD&T feasibility: ${err.message}`, true);
+    if (!silentToast) toast(`Failed to save GD&T feasibility: ${err.message}`, true);
+    return null;
   }
 }
-if ($("#saveGdtFeasBtn")) $("#saveGdtFeasBtn").onclick = saveGdtFeasibility;
+
+function scheduleGdtAutoSave(immediate = false) {
+  universalSyncState.gdtDirty = true;
+  if ($("#gdtSyncBadge")) $("#gdtSyncBadge").textContent = "Syncing GD&T...";
+  if (universalSyncState.gdtTimer) {
+    clearTimeout(universalSyncState.gdtTimer);
+    universalSyncState.gdtTimer = null;
+  }
+  universalSyncState.gdtTimer = setTimeout(() => {
+    universalSyncState.gdtTimer = null;
+    saveGdtFeasibility({ silentToast: true, keepFocus: true });
+  }, immediate ? 120 : 550);
+}
+
+$("#gdtControlsTbl")?.addEventListener("input", (e) => {
+  if (!e.target.closest("tr[data-gid]")) return;
+  scheduleGdtAutoSave(false);
+});
+
+$("#gdtControlsTbl")?.addEventListener("change", (e) => {
+  if (!e.target.closest("tr[data-gid]")) return;
+  scheduleGdtAutoSave(true);
+});
+
+if ($("#saveGdtFeasBtn")) $("#saveGdtFeasBtn").onclick = () => saveGdtFeasibility({ silentToast: false, keepFocus: false });
+if ($("#saveGdtFeasInlineBtn")) $("#saveGdtFeasInlineBtn").onclick = () => saveGdtFeasibility({ silentToast: false, keepFocus: false });
+
+$("#gdtSymbolPicker")?.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-gdt-sym]");
+  const inp = $("#addGdtInput");
+  if (!btn || !inp) return;
+  const sym = btn.dataset.gdtSym || "";
+  const cur = inp.value || "";
+  if (!cur.trim()) {
+    inp.value = `[${sym}|0.05|A]`;
+    inp.focus();
+    try { inp.setSelectionRange(3, 7); } catch {}
+  } else {
+    const start = inp.selectionStart ?? cur.length;
+    const end = inp.selectionEnd ?? cur.length;
+    inp.value = cur.slice(0, start) + sym + cur.slice(end);
+    inp.focus();
+    const pos = start + sym.length;
+    try { inp.setSelectionRange(pos, pos); } catch {}
+  }
+});
+
+async function submitCustomGdtCallout() {
+  const p = state.project;
+  const raw = $("#addGdtInput")?.value.trim();
+  if (!p || !raw) return toast("Enter a valid GD&T FCF (e.g. [⌖|Ø0.01|A|B] or [⊥|0.02|A]).", true);
+  if (!isStrictGdtCalloutText(raw)) {
+    return toast(
+      "Only GD&T symbols are allowed here (⎯ ⏥ ○ ⌭ ⌒ ⌓ ∠ ⊥ ∥ ⌖ ◎ ⌯ ↗ ⌰). Linear, diameter/size, radius, chamfer, thread, and roughness symbols are not allowed in GD&T.",
+      true
+    );
+  }
+  try {
+    const res = await api(`/projects/${p.id}/gdt/characteristics`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raw_text: raw }),
+    });
+    $("#addGdtInput").value = "";
+    renderGdtTableRows(res.gdt_controls || []);
+    toast("GD&T characteristic evaluated, added & synced universally.");
+  } catch (err) {
+    toast(`Rejected: ${err.message}`, true);
+  }
+}
 
 if ($("#addGdtBtn")) {
-  $("#addGdtBtn").onclick = async () => {
-    const p = state.project;
-    const raw = $("#addGdtInput")?.value.trim();
-    if (!p || !raw) return toast("Enter a GD&T specification (e.g. [⌖|Ø0.01|A|B]).", true);
-    try {
-      const res = await api(`/projects/${p.id}/gdt/characteristics`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ raw_text: raw }),
-      });
-      $("#addGdtInput").value = "";
-      renderGdtTableRows(res.gdt_controls || []);
-      toast("GD&T characteristic evaluated & added.");
-    } catch (err) {
-      toast(`Could not add GD&T callout: ${err.message}`, true);
-    }
-  };
+  $("#addGdtBtn").onclick = submitCustomGdtCallout;
 }
+$("#addGdtInput")?.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") {
+    e.preventDefault();
+    submitCustomGdtCallout();
+  }
+});
 
 async function renderTfcModule() {
   const p = state.project;
@@ -4506,6 +5034,27 @@ if ($("#saveTfcBtn")) {
   };
 }
 
+if ($("#saveTfcInlineBtn") && $("#saveTfcBtn")) {
+  $("#saveTfcInlineBtn").onclick = () => $("#saveTfcBtn").click();
+}
+
+// Universal per-tab & per-sub-tab Excel / PDF section downloads
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-export-section]");
+  if (!btn) return;
+  const section = btn.dataset.exportSection;
+  const fmt = btn.dataset.exportFmt || "xlsx";
+  const p = state.project;
+  if (!p) {
+    toast("Please upload or select a drawing first to export.", true);
+    return;
+  }
+  if (typeof hasPendingUniversalSaves === "function" && hasPendingUniversalSaves()) {
+    await flushPendingUniversalSaves().catch(() => null);
+  }
+  window.open(`${API}/projects/${encodeURIComponent(p.id)}/exports/${encodeURIComponent(section)}/${encodeURIComponent(fmt)}`, "_blank");
+});
+
 async function renderQuotationModule() {
   await initQuotationModule({
     getProject: () => state.project,
@@ -4549,7 +5098,6 @@ async function renderInspectionStatisticsModule() {
     if ($("#inspStatsCategoryTbl tbody")) $("#inspStatsCategoryTbl tbody").innerHTML = mapRows(st.by_category, "No parameters captured.");
     if ($("#inspStatsInstrumentTbl tbody")) $("#inspStatsInstrumentTbl tbody").innerHTML = mapRows(st.by_instrument, "No instruments assigned.");
     if ($("#inspStatsSourceTbl tbody")) $("#inspStatsSourceTbl tbody").innerHTML = mapRows(st.by_source, "Run inspection review to view source counts.");
-    await renderEgf01Report(false);
   } catch (err) {
     toast(`Failed to load Inspection Statistics: ${err.message}`, true);
   }
@@ -4558,6 +5106,26 @@ if ($("#refreshStatsBtn")) $("#refreshStatsBtn").onclick = renderInspectionStati
 
 let currentEgf01 = null;
 let egfBrandingAssets = [];
+
+function updateEgfSummaryBadges(s = {}) {
+  const total = s.total_rows || 0;
+  const mY = s.mfg_yes || 0;
+  const mN = s.mfg_no || 0;
+  const mP = s.mfg_pending ?? Math.max(0, total - mY - mN);
+  const msY = s.meas_yes || 0;
+  const msN = s.meas_no || 0;
+  const msP = s.meas_pending ?? Math.max(0, total - msY - msN);
+  if ($("#egf01SummaryBadge")) {
+    $("#egf01SummaryBadge").textContent = `${total} Rows | Mfg YES: ${mY} / NO: ${mN} / Pend: ${mP} | Meas Y: ${msY} / N: ${msN} / Pend: ${msP}`;
+  }
+  if ($("#mfgEgfTabPill")) {
+    $("#mfgEgfTabPill").textContent = `${total} Rows`;
+  }
+  if ($("#mfgEgfQuickStatus")) {
+    $("#mfgEgfQuickStatus").textContent = `Mfg Y:${mY} N:${mN} P:${mP} · Meas Y:${msY} N:${msN} P:${msP}`;
+    $("#mfgEgfQuickStatus").className = `badge ${mN > 0 || msN > 0 ? "bad" : (mP === 0 && msP === 0 && total > 0 ? "ok" : "warn")}`;
+  }
+}
 
 async function loadEgfBrandingAssets() {
   try {
@@ -4581,9 +5149,7 @@ async function renderEgf01Report(refresh = false) {
     ]);
     currentEgf01 = rep;
     const sum = rep.summary || {};
-    if ($("#egf01SummaryBadge")) {
-      $("#egf01SummaryBadge").textContent = `${sum.total_rows || 0} Rows | Mfg YES: ${sum.mfg_yes || 0} / NO: ${sum.mfg_no || 0} | Meas Y: ${sum.meas_yes || 0} / N: ${sum.meas_no || 0}`;
-    }
+    updateEgfSummaryBadges(sum);
     const logos = egfBrandingAssets.filter((a) => a.kind === "logo");
     const sigs = egfBrandingAssets.filter((a) => a.kind === "signature");
     const logoSel = $("#egf01LogoSel");
@@ -4604,8 +5170,10 @@ async function renderEgf01Report(refresh = false) {
     const tbody = $("#egf01Table tbody");
     const rows = rep.rows || [];
     tbody.innerHTML = rows.map((r, idx) => {
-      const mfgOk = String(r.mfg_feasible || "").toUpperCase() === "YES";
-      const measOk = String(r.meas_feasible || "").toUpperCase() === "Y";
+      const mfgVal = String(r.mfg_feasible || "").trim().toUpperCase();
+      const mfgCls = mfgVal === "YES" ? "egf01-yn-ok" : (mfgVal === "NO" ? "egf01-yn-bad" : "egf01-yn-pend");
+      const measVal = String(r.meas_feasible || "").trim().toUpperCase();
+      const measCls = measVal === "Y" ? "egf01-yn-ok" : (measVal === "N" ? "egf01-yn-bad" : "egf01-yn-pend");
       return `
         <tr data-egf-idx="${idx}">
           <td><input class="egf01-inp" data-ef="op_no" value="${esc(r.op_no || "")}"/></td>
@@ -4625,23 +5193,25 @@ async function renderEgf01Report(refresh = false) {
           </td>
           <td><input class="egf01-inp" data-ef="cbf_touch_points" value="${esc(r.cbf_touch_points || "")}"/></td>
           <td><input class="egf01-inp" data-ef="capability" value="${esc(r.capability || "")}"/></td>
-          <td><input class="egf01-inp" data-ef="mfg_process" value="${esc(r.mfg_process || "")}"/></td>
+          <td><input class="egf01-inp" data-ef="mfg_process" list="mfgProcessSuggestions" value="${esc(r.mfg_process || "")}" placeholder="Select / enter process..."/></td>
           <td><input class="egf01-inp" data-ef="machine_name" value="${esc(r.machine_name || "")}"/></td>
           <td>
-            <select class="egf01-inp ${mfgOk ? "egf01-yn-ok" : "egf01-yn-bad"}" data-ef="mfg_feasible">
-              <option value="YES" ${mfgOk ? "selected" : ""}>YES</option>
-              <option value="NO" ${!mfgOk ? "selected" : ""}>NO</option>
+            <select class="egf01-inp ${mfgCls}" data-ef="mfg_feasible">
+              <option value="" ${!mfgVal ? "selected" : ""}>Pending</option>
+              <option value="YES" ${mfgVal === "YES" ? "selected" : ""}>YES</option>
+              <option value="NO" ${mfgVal === "NO" ? "selected" : ""}>NO</option>
             </select>
           </td>
           <td><input class="egf01-inp wide" data-ef="mfg_reason" value="${esc(r.mfg_reason || "")}"/></td>
           <td><input class="egf01-inp" data-ef="cbf_npd_remarks" value="${esc(r.cbf_npd_remarks || "")}"/></td>
-          <td><input class="egf01-inp wide" data-ef="instrument" value="${esc(r.instrument || "")}"/></td>
-          <td><input class="egf01-inp" data-ef="least_count" value="${esc(r.least_count ?? "-")}"/></td>
+          <td><input class="egf01-inp wide" data-ef="instrument" list="measSystemSuggestions" value="${esc(r.instrument || "")}" placeholder="Select / enter instrument..."/></td>
+          <td><input class="egf01-inp" data-ef="least_count" value="${esc(r.least_count ?? "")}"/></td>
           <td><input class="egf01-inp" data-ef="gauge_photo_no" value="${esc(r.gauge_photo_no || "")}"/></td>
           <td>
-            <select class="egf01-inp ${measOk ? "egf01-yn-ok" : "egf01-yn-bad"}" data-ef="meas_feasible">
-              <option value="Y" ${measOk ? "selected" : ""}>Y</option>
-              <option value="N" ${!measOk ? "selected" : ""}>N</option>
+            <select class="egf01-inp ${measCls}" data-ef="meas_feasible">
+              <option value="" ${!measVal ? "selected" : ""}>Pending</option>
+              <option value="Y" ${measVal === "Y" ? "selected" : ""}>Y</option>
+              <option value="N" ${measVal === "N" ? "selected" : ""}>N</option>
             </select>
           </td>
           <td><input class="egf01-inp wide" data-ef="meas_reason" value="${esc(r.meas_reason || "")}"/></td>
@@ -4658,10 +5228,10 @@ async function renderEgf01Report(refresh = false) {
           if (!currentEgf01?.rows?.[idx]) return;
           currentEgf01.rows[idx][inp.dataset.ef] = inp.value;
           if (inp.dataset.ef === "mfg_feasible") {
-            inp.className = `egf01-inp ${inp.value === "YES" ? "egf01-yn-ok" : "egf01-yn-bad"}`;
+            inp.className = `egf01-inp ${inp.value === "YES" ? "egf01-yn-ok" : (inp.value === "NO" ? "egf01-yn-bad" : "egf01-yn-pend")}`;
           }
           if (inp.dataset.ef === "meas_feasible") {
-            inp.className = `egf01-inp ${inp.value === "Y" ? "egf01-yn-ok" : "egf01-yn-bad"}`;
+            inp.className = `egf01-inp ${inp.value === "Y" ? "egf01-yn-ok" : (inp.value === "N" ? "egf01-yn-bad" : "egf01-yn-pend")}`;
           }
         });
       });
@@ -4739,34 +5309,19 @@ $("#egf01SaveBtn")?.addEventListener("click", async () => {
       }),
     });
     currentEgf01 = saved;
-    const sum = saved.summary || {};
-    if ($("#egf01SummaryBadge")) {
-      $("#egf01SummaryBadge").textContent = `${sum.total_rows || 0} Rows | Mfg YES: ${sum.mfg_yes || 0} / NO: ${sum.mfg_no || 0} | Meas Y: ${sum.meas_yes || 0} / N: ${sum.meas_no || 0}`;
-    }
-    toast("EG-F-01 Feasibility Report saved!");
+    updateEgfSummaryBadges(saved.summary || {});
+    await renderEgf01Report(false);
+    toast("EG-F-01 Feasibility Report saved & synced!");
   } catch (err) {
     toast(`Save failed: ${err.message}`, true);
   }
 });
 
-$("#egf01ExcelBtn")?.addEventListener("click", () => {
-  if (!state.project) return;
-  window.open(`${API}/projects/${state.project.id}/feasibility-report/export/excel`, "_blank");
-});
+$("#egf01ExcelBtn")?.addEventListener("click", () => downloadEgf01WithSync("excel"));
 
-$("#egf01PdfBtn")?.addEventListener("click", () => {
-  if (!state.project) return;
-  window.open(`${API}/projects/${state.project.id}/feasibility-report/export/pdf`, "_blank");
-});
+$("#egf01PdfBtn")?.addEventListener("click", () => downloadEgf01WithSync("pdf"));
 
-$("#egf01PreviewPdfBtn")?.addEventListener("click", () => {
-  if (!state.project) return;
-  openPdfPreviewModal(
-    `EG-F-01 Feasibility Report — ${state.project.drawing_name}`,
-    `${API}/projects/${state.project.id}/feasibility-report/export/pdf`,
-    `EG-F-01_${state.project.drawing_name || "Report"}.pdf`
-  );
-});
+$("#egf01PreviewPdfBtn")?.addEventListener("click", openEgf01PreviewWithSync);
 
 document.addEventListener("input", (e) => {
   const ta = e.target.closest("textarea.feas-comment-inp");
@@ -4775,7 +5330,7 @@ document.addEventListener("input", (e) => {
   ta.style.height = `${Math.max(54, Math.min(180, ta.scrollHeight + 2))}px`;
 });
 
-initUxSuite({ go, toast, switchQuoteView });
+initUxSuite({ go, toast, switchQuoteView, switchMfgSubTab });
 
 function installExcelGridNavigation(tableSelector) {
   const tbl = document.querySelector(tableSelector);
@@ -4914,6 +5469,8 @@ function installExcelGridNavigation(tableSelector) {
 
 installExcelGridNavigation("#egf01Table");
 installExcelGridNavigation("#inspReviewTbl");
+installExcelGridNavigation("#mfgFeasTbl");
+installExcelGridNavigation("#gdtControlsTbl");
 
 $("#egf01AddRowBtn")?.addEventListener("click", async () => {
   if (!currentEgf01 || !state.project) return;
@@ -4929,18 +5486,18 @@ $("#egf01AddRowBtn")?.addEventListener("click", async () => {
     classification: "",
     cbf_touch_points: "",
     capability: "",
-    mfg_process: "Turning",
-    machine_name: "CNC",
-    mfg_feasible: "YES",
+    mfg_process: "",
+    machine_name: "",
+    mfg_feasible: "",
     mfg_reason: "",
-    cbf_npd_remarks: "OK",
-    instrument: "Vernier Caliper",
-    least_count: "0.01",
+    cbf_npd_remarks: "",
+    instrument: "",
+    least_count: "",
     gauge_photo_no: "",
-    meas_feasible: "Y",
+    meas_feasible: "",
     meas_reason: "",
-    cbf_quality_remarks: "OK",
-    cbf_eng_remarks: "OK",
+    cbf_quality_remarks: "",
+    cbf_eng_remarks: "",
   });
   await api(`/projects/${state.project.id}/feasibility-report`, {
     method: "PUT",
@@ -5005,7 +5562,9 @@ function filterEgf01Rows() {
     const textMatch = !q || `${r.characteristic} ${r.specification} ${r.instrument} ${r.mfg_process}`.toLowerCase().includes(q);
     let modeMatch = true;
     if (mode === "issues") {
-      modeMatch = String(r.mfg_feasible).toUpperCase() === "NO" || String(r.meas_feasible).toUpperCase() === "N";
+      modeMatch = String(r.mfg_feasible || "").toUpperCase() === "NO" || String(r.meas_feasible || "").toUpperCase() === "N";
+    } else if (mode === "pending") {
+      modeMatch = !String(r.mfg_feasible || "").trim() || !String(r.meas_feasible || "").trim();
     } else if (mode === "notes") {
       modeMatch = ["NOTES", "MATERIAL", "SURFACE TREATMENT"].includes(String(r.characteristic).toUpperCase());
     }
@@ -5016,6 +5575,7 @@ $("#egf01SearchInp")?.addEventListener("input", filterEgf01Rows);
 $("#egf01StatusFilter")?.addEventListener("change", filterEgf01Rows);
 
 async function renderInspectionWorkStandardModule() {
+  if (isStepHidden(9)) return;
   const p = state.project;
   if (!p) return;
   try {
@@ -5051,6 +5611,7 @@ async function renderInspectionWorkStandardModule() {
 
 if ($("#saveIwsBtn")) {
   $("#saveIwsBtn").onclick = async () => {
+    if (isStepHidden(9)) return;
     const p = state.project;
     if (!p) return;
     const items = $$("#iwsTbl tbody tr[data-iid]").map((tr) => ({
@@ -5071,7 +5632,7 @@ if ($("#saveIwsBtn")) {
     }
   };
 }
-if ($("#printIwsBtn")) $("#printIwsBtn").onclick = () => window.print();
+if ($("#printIwsBtn")) $("#printIwsBtn").onclick = () => { if (!isStepHidden(9)) window.print(); };
 
 function renderQuoteUI(quote) {
   onExternalQuotationUpdated(quote);
@@ -6141,16 +6702,17 @@ function switchAdminTab(tabName) {
 
 const ROLE_STEP_META = [
   { step: 1, label: "S1 Upload" },
-  { step: 2, label: "S2 Meas" },
-  { step: 3, label: "S3 Mfg" },
+  { step: 2, label: "S2 Ballooning" },
+  { step: 3, label: "S3 Meas & Mfg" },
   { step: 4, label: "S4 3D CAD" },
   { step: 5, label: "S5 GD&T" },
   { step: 6, label: "S6 TFC" },
   { step: 7, label: "S7 Quote" },
   { step: 8, label: "S8 Stats" },
   { step: 9, label: "S9 Work Std" },
+  { step: 10, label: "S10 Meas Calc" },
   { step: "assistant", label: "AI Copilot" },
-];
+].filter((item) => !isStepHidden(item.step));
 
 function getRoleDisplayName(roleKey) {
   const found = (adminState.roles || []).find((r) => r.role === roleKey);

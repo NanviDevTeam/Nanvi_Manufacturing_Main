@@ -263,7 +263,33 @@ def test_immutable_original_values_and_persistent_feasibility_tfc_stats_iws(tmp_
         tfc_reloaded = routes.get_tfc(proj.id, db=db)
         assert tfc_reloaded["sign_off_status"] == "Feasible with Modifications"
         assert tfc_reloaded["signed_by"] == "Muthu"
-        assert len(db.query(TfcDecisionRecord).filter(TfcDecisionRecord.drawing_id == proj.id).all()) == 7
+        tfc_rows = db.query(TfcDecisionRecord).filter(TfcDecisionRecord.drawing_id == proj.id).all()
+        assert len(tfc_rows) == 25
+        tfc_keys = {r.item_key for r in tfc_rows}
+        for expected_key in (
+            "plating_surface_treatment",
+            "corrosion_testing_plan",
+            "lessons_learned_8d",
+            "functional_surface_roughness",
+            "rust_protection_packaging",
+            "hydrogen_embrittlement_controls",
+            "product_definition_completeness",
+            "engineering_performance_specs",
+            "process_capability_cpk",
+            "production_capacity",
+            "material_handling_efficiency",
+            "capital_equipment_cost",
+            "tooling_cost_feasibility",
+            "alternative_mfg_methods_cost",
+            "spc_requirement",
+            "spc_similar_products",
+            "spc_process_stability",
+            "spc_cpk_threshold",
+        ):
+            assert expected_key in tfc_keys
+        for item in tfc_reloaded["items"]:
+            assert "nsk" not in item["item_title"].lower()
+            assert "nsk" not in item["criteria"].lower()
 
         # 5. Verify Inspection Statistics & Inspection Work Standard match persisted data
         stats = routes.get_inspection_statistics(proj.id, db=db)
@@ -277,3 +303,104 @@ def test_immutable_original_values_and_persistent_feasibility_tfc_stats_iws(tmp_
         assert iws_od["specification"] == "25.400 +0.015/-0.000"
         assert iws_od["feasibility_status"] == "Yes"
         assert iws_od["engineer_comments"] == "100% first-off inspection"
+
+
+def test_unified_feasibility_empty_defaults_suggestions_and_two_way_description_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Measurement System, Manufacturing Process, and Parameter Description default empty; datalists exist; description syncs two-way with inspection_state.json."""
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    assert 'id="measSystemSuggestions"' in html
+    assert 'id="mfgProcessSuggestions"' in html
+    assert "Coordinate Measuring Machine (CMM)" in html
+    assert "3-Axis CNC Milling" in html
+
+    monkeypatch.setattr(feasibility_service, "DATA_DIR", tmp_path)
+    engine = create_engine("sqlite:///:memory:", connect_args={"check_same_thread": False})
+    Base.metadata.create_all(bind=engine)
+    Session = sessionmaker(bind=engine)
+
+    pid = "proj_sync_1"
+    insp_dir = tmp_path / "outputs" / pid / "inspection"
+    insp_dir.mkdir(parents=True, exist_ok=True)
+    state_file = insp_dir / "inspection_state.json"
+    state_file.write_text(
+        json.dumps(
+            {
+                "project_id": pid,
+                "validated": {
+                    "all_items": [{"id": "row_1", "text": "Ø25 ±0.05", "part_description": ""}],
+                    "characteristics": [{"id": "row_1", "text": "Ø25 ±0.05", "part_description": ""}],
+                },
+                "rows": [
+                    {
+                        "id": "row_1",
+                        "balloon": 1,
+                        "type": "diameter",
+                        "category": "inspectable",
+                        "characteristic": "Ø25 ±0.05",
+                        "original_value": "Ø25 ±0.05",
+                        "part_description": "",
+                        "nominal": 25.0,
+                        "tol_plus": 0.05,
+                        "tol_minus": 0.05,
+                        "unit": "mm",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    with Session() as db:
+        proj = DrawingProject(id=pid, drawing_name="sync_test.pdf", original_file="sync_test.pdf", file_type="pdf")
+        db.add(proj)
+        db.commit()
+
+        # 1. Defaults must all be empty unless user enters values
+        params = feasibility_service.sync_project_parameters(db, proj)
+        assert len(params) == 1
+        p0 = params[0]
+        assert p0["parameter_description"] == ""
+        assert p0["measurement_system"] == ""
+        assert p0["manufacturing_process"] == ""
+        assert p0["inspection_row_id"] == "row_1"
+
+        # 2. User edits Parameter Description + picks Measurement System & Manufacturing Process in Unified Feasibility -> syncs back to inspection_state.json
+        updated = feasibility_service.update_parameter_feasibility(
+            db,
+            proj,
+            [
+                {
+                    "id": p0["id"],
+                    "parameter_description": "Main Shaft Bore",
+                    "measurement_system": "Dial Bore Gauge",
+                    "manufacturing_process": "CNC Turning & Boring",
+                }
+            ],
+        )
+        assert updated[0]["parameter_description"] == "Main Shaft Bore"
+        assert updated[0]["measurement_system"] == "Dial Bore Gauge"
+        assert updated[0]["manufacturing_process"] == "CNC Turning & Boring"
+        insp_after = json.loads(state_file.read_text(encoding="utf-8"))
+        assert insp_after["rows"][0]["part_description"] == "Main Shaft Bore"
+        assert insp_after["validated"]["characteristics"][0]["part_description"] == "Main Shaft Bore"
+
+        # 3. User clears Measurement System, Manufacturing Process, and Parameter Description -> stays empty on re-sync & clears inspection_state.json
+        cleared = feasibility_service.update_parameter_feasibility(
+            db,
+            proj,
+            [
+                {
+                    "id": p0["id"],
+                    "parameter_description": "",
+                    "measurement_system": "",
+                    "manufacturing_process": "",
+                }
+            ],
+        )
+        assert cleared[0]["parameter_description"] == ""
+        assert cleared[0]["measurement_system"] == ""
+        assert cleared[0]["manufacturing_process"] == ""
+        insp_cleared = json.loads(state_file.read_text(encoding="utf-8"))
+        assert insp_cleared["rows"][0]["part_description"] == ""

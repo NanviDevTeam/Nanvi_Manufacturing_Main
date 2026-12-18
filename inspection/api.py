@@ -215,6 +215,7 @@ def _render_and_save_reports(
             }
 
         state_data["rows"] = build_report_rows(val_result, layout)
+        state_data["rows_schema_version"] = _ROWS_SCHEMA_VERSION
         state_data["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
         _atomic_write_text(
             out_dir / "inspection_state.json",
@@ -266,7 +267,8 @@ def _project_settings(data: dict[str, Any] | None) -> dict[str, str]:
     }
 
 
-_INSPECTION_PIPELINE_VERSION = 52
+_INSPECTION_PIPELINE_VERSION = 53
+_ROWS_SCHEMA_VERSION = 3
 _INSPECTION_BUILDER_VERSION = 21
 
 
@@ -283,15 +285,21 @@ def _ensure_project_inspection(db: Session, pid: str, *, force: bool = False, se
                 if isinstance(cached_data, dict):
                     saved_settings = _project_settings(cached_data)
                 cache_ver = int((cached_data.get("drawing_info") or {}).get("pipeline_version") or 0) if isinstance(cached_data, dict) else 0
+                cache_rows_ver = int(cached_data.get("rows_schema_version") or 0) if isinstance(cached_data, dict) else 0
                 if not force and cache_ver == _INSPECTION_PIPELINE_VERSION:
                     xlsx_path = out_dir / "inspection_report.xlsx"
                     pdf_path = out_dir / "inspection_report.pdf"
-                    if xlsx_path.is_file() and zipfile.is_zipfile(xlsx_path) and pdf_path.is_file():
+                    if (
+                        cache_rows_ver == _ROWS_SCHEMA_VERSION
+                        and xlsx_path.is_file()
+                        and zipfile.is_zipfile(xlsx_path)
+                        and pdf_path.is_file()
+                    ):
                         return p, cached_data
                     if cached_data.get("report_error"):
                         return p, cached_data
                     if isinstance(cached_data, dict) and cached_data.get("validated") is not None and cached_data.get("layout") is not None:
-                        logger.info("Regenerating missing/corrupt reports for project %s from cached state", pid)
+                        logger.info("Regenerating missing/corrupt/outdated reports for project %s from cached state", pid)
                         cached_data = _render_and_save_reports(pid, p, cached_data)
                         return p, cached_data
             except Exception:
@@ -799,11 +807,14 @@ def update_inspection_item_style(
 class EditableRow(BaseModel):
     id: Optional[str] = None
     balloon: Any = None
+    parameter: Optional[str] = None
+    part_description: Optional[str] = None
+    specification: Optional[str] = None
     source: Optional[str] = None  # existing | auto | added | user | none
     classification: Optional[str] = None  # KEY | SC | CC | none
     badge_shape: Optional[str] = None  # "" | endcaps | capsule
     balloon_color: Optional[str] = None  # "" | #rrggbb
-    view: str = "Front View"
+    view: Optional[str] = None
     type: str = "linear"
     characteristic: str = ""
     unit: str = "mm"
@@ -813,6 +824,7 @@ class EditableRow(BaseModel):
     min: Optional[float] = None
     max: Optional[float] = None
     measured: Optional[float] = None
+    description: Optional[str] = None
     notes: str = ""
     category: str = "inspectable"  # inspectable | reference | datum | note
     confidence: float = 1.0
@@ -923,16 +935,27 @@ def _row_to_item(
     if row.balloon_bbox and len(row.balloon_bbox) >= 4:
         it["balloon_bbox"] = [int(round(float(v))) for v in row.balloon_bbox[:4]]
 
+    spec_text = row.characteristic if row.characteristic != "" else (row.specification or "")
     cls_name = _cls_from_type(row.type, row.category)
     it["cls"] = cls_name
     if orig_item is not None and not it.get("original_value"):
-        it["original_value"] = str(orig_item.get("raw_text") or orig_item.get("text") or row.characteristic or "").strip()
+        it["original_value"] = str(orig_item.get("raw_text") or orig_item.get("text") or spec_text or "").strip()
     elif orig_item is None and not it.get("original_value"):
-        it["original_value"] = str(row.characteristic or "").strip()
-    it["text"] = row.characteristic
-    if orig_row is not None and str(row.view or "") != str(orig_row.get("view", "")):
-        it["view_id"] = None
-    it["view_label"] = row.view
+        it["original_value"] = str(row.parameter if row.parameter not in (None, "") else spec_text).strip()
+    it["text"] = spec_text
+    if row.parameter is not None:
+        it["parameter"] = str(row.parameter).strip()
+    elif orig_item is None and "parameter" not in it:
+        it["parameter"] = it["original_value"]
+    if row.part_description is not None:
+        it["part_description"] = str(row.part_description).strip()
+    if row.view is not None:
+        view_clean = str(row.view).strip()
+        if orig_row is not None and view_clean != str(orig_row.get("view", "")):
+            it["view_id"] = None
+        it["view_label"] = view_clean
+    elif orig_item is None and "view_label" not in it:
+        it["view_label"] = ""
     it["unit"] = row.unit or "mm"
     it["in_ignored_view"] = False
 
@@ -972,12 +995,21 @@ def _row_to_item(
             parsed["kind"] = "DIMENSION"
 
     if cls_name == "gdt_frame":
-        gdt_try = parse_gdt_frame(row.characteristic, default_unit=row.unit or "mm")
+        gdt_try = parse_gdt_frame(spec_text, default_unit=row.unit or "mm")
         if gdt_try:
             cls_keep = parsed.get("classification")
             parsed.update(gdt_try)
             if cls_keep is not None:
                 parsed["classification"] = cls_keep
+        rt_low = str(row.type or "").strip().lower()
+        if ":" in rt_low:
+            explicit_gdt = rt_low.split(":", 1)[1].strip()
+            if explicit_gdt and (not parsed.get("characteristic") or parsed.get("characteristic") == "unknown"):
+                parsed["characteristic"] = explicit_gdt
+        elif rt_low.startswith("gdt_"):
+            explicit_gdt = rt_low[4:].strip()
+            if explicit_gdt and (not parsed.get("characteristic") or parsed.get("characteristic") == "unknown"):
+                parsed["characteristic"] = explicit_gdt
         if row.tol_plus is not None:
             parsed["value"] = float(row.tol_plus)
         elif row.max is not None:
@@ -990,7 +1022,7 @@ def _row_to_item(
     elif cls_name not in ("datum_label", "note"):
         char_changed = (
             orig_row is not None
-            and str(row.characteristic or "").strip() != str(orig_row.get("characteristic", "") or "").strip()
+            and str(spec_text or "").strip() != str(orig_row.get("characteristic", "") or "").strip()
         )
         num_unchanged = (
             orig_row is not None
@@ -1001,11 +1033,11 @@ def _row_to_item(
             and (row.max is None or row.max == orig_row.get("max"))
         )
         should_parse_text = (
-            (row.nominal is None and row.min is None and row.max is None and bool(row.characteristic))
-            or (char_changed and num_unchanged and bool(row.characteristic))
+            (row.nominal is None and row.min is None and row.max is None and bool(spec_text))
+            or (char_changed and num_unchanged and bool(spec_text))
         )
         if should_parse_text:
-            dim_try = parse_dimension(row.characteristic, default_unit=row.unit or "mm")
+            dim_try = parse_dimension(spec_text, default_unit=row.unit or "mm")
             if dim_try:
                 cls_keep = parsed.get("classification")
                 parsed.update(dim_try)
@@ -1067,8 +1099,21 @@ def _row_to_item(
     # User explicitly reviewed/edited row; raise confidence cleanly unless invalid values re-flag in validate_items
     it["confidence"] = float(row.confidence if row.confidence is not None else 1.0)
     it["needs_review"] = bool(row.needs_review)
-    if row.notes:
-        it["validation_messages"] = [row.notes] if not orig_item else list(it.get("validation_messages") or [])
+    if row.description is not None:
+        desc_clean = str(row.description).strip()
+        orig_desc = str(
+            orig_row.get("description") if (orig_row and orig_row.get("description") is not None)
+            else (orig_row.get("notes", "") if orig_row else "")
+        ).strip()
+        if orig_row is None or desc_clean != orig_desc or "description" in it:
+            it["description"] = desc_clean
+    elif row.notes:
+        notes_clean = str(row.notes).strip()
+        orig_notes = str(orig_row.get("notes", "") if orig_row else "").strip()
+        if orig_row is None or notes_clean != orig_notes:
+            it["description"] = notes_clean
+        if not orig_item:
+            it["validation_messages"] = [notes_clean]
     return it
 
 
@@ -1194,16 +1239,22 @@ def crop_ocr_callout(pid: str, body: CropOcrBody, db: Session = Depends(get_db),
         "id": f"usr_{uuid.uuid4().hex[:8]}",
         "balloon": "REF" if category == "reference" else next_b,
         "source": "added" if category == "inspectable" else "none",
+        "parameter": raw_text or "Manual callout",
+        "part_description": "",
         "classification": cls_tag,
+        "key_parameter": "" if cls_tag == "none" else cls_tag,
         "view": view_label,
         "type": row_type,
         "characteristic": raw_text or "Manual callout",
+        "specification": raw_text or "Manual callout",
         "unit": unit,
         "nominal": nominal,
         "tol_plus": tol_plus,
         "tol_minus": tol_minus,
         "min": min_v,
         "max": max_v,
+        "description": "",
+        "notes": "",
         "category": category,
         "confidence": avg_conf if parsed_ok else 0.4,
         "needs_review": not parsed_ok,
@@ -1291,8 +1342,9 @@ def _update_inspection_report_locked(
             new_bbox = [int(round(float(v))) for v in (row.bbox or [])[:4]] if row.bbox and len(row.bbox) >= 4 else old_bbox
             moved = bool(old_bbox and new_bbox != old_bbox)
             renumbered = str(orig_row.get("balloon") if orig_row.get("balloon") is not None else "") != str(row.balloon if row.balloon is not None else "")
+            spec_val = row.characteristic if row.characteristic != "" else (row.specification or "")
             core_changed = (
-                str(orig_row.get("characteristic", "")) != str(row.characteristic)
+                str(orig_row.get("characteristic", "")) != str(spec_val)
                 or str(orig_row.get("type", "")) != str(row.type)
                 or orig_row.get("nominal") != row.nominal
                 or orig_row.get("tol_plus") != row.tol_plus
@@ -1300,11 +1352,20 @@ def _update_inspection_report_locked(
                 or (row.min is not None and orig_row.get("min") != row.min)
                 or (row.max is not None and orig_row.get("max") != row.max)
                 or str(orig_row.get("unit", "")) != str(row.unit)
-                or str(orig_row.get("view", "")) != str(row.view)
+                or (row.view is not None and str(orig_row.get("view", "")) != str(row.view))
             )
             meta_changed = (
                 (row.classification not in (None, "") and str(orig_row.get("classification", "none")) != str(row.classification))
                 or (row.source not in (None, "") and str(orig_row.get("source", "")) != str(row.source))
+                or (
+                    row.parameter is not None
+                    and str(orig_row.get("parameter") if orig_row.get("parameter") is not None else orig_row.get("original_value", "")) != str(row.parameter)
+                )
+                or (row.part_description is not None and str(orig_row.get("part_description", "")) != str(row.part_description))
+                or (
+                    row.description is not None
+                    and str(orig_row.get("description") if orig_row.get("description") is not None else orig_row.get("notes", "")) != str(row.description)
+                )
             )
             changed = core_changed or moved or renumbered or meta_changed
             if changed:
@@ -1379,6 +1440,11 @@ def _update_inspection_report_locked(
         completeness=(data.get("drawing_info") or {}).get("completeness"),
     )
     data = _render_and_save_reports(pid, p, data)
+    try:
+        from app.modules.drawing_to_3d import feasibility_service as _feas_svc
+        _feas_svc.propagate_universal_sync(db, p)
+    except Exception as exc:
+        logger.debug("Universal feasibility sync after inspection review update skipped for %s: %s", pid, exc)
     stage3d: Optional[dict[str, Any]] = None
     if body.rebuild_3d:
         try:

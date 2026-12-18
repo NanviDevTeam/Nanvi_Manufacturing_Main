@@ -7,7 +7,7 @@ const Q_API = "/api/quotations-v2";
 
 const qState = {
   initialized: false,
-  view: "dashboard",
+  view: "builder",
   templates: [],
   masterData: {
     materials: [],
@@ -179,25 +179,38 @@ export function switchQuoteView(viewName) {
 }
 
 function switchView(viewName) {
-  qState.view = viewName;
+  const target = (viewName === "history" || viewName === "master") ? viewName : "builder";
+  qState.view = target;
   const map = {
-    dashboard: "#mfqViewDashboard",
-    templates: "#mfqViewTemplates",
     builder: "#mfqViewBuilder",
     history: "#mfqViewHistory",
     master: "#mfqViewMaster",
   };
   Object.entries(map).forEach(([k, sel]) => {
     const el = $(sel);
-    if (el) el.hidden = k !== viewName;
+    if (el) el.hidden = k !== target;
   });
   $$("#mfqSubnav [data-mfq-view]").forEach((btn) => {
-    btn.classList.toggle("primary", btn.dataset.mfqView === viewName);
+    const active = btn.dataset.mfqView === target;
+    btn.classList.toggle("on", active);
+    btn.setAttribute("aria-selected", String(active));
   });
-  if (viewName === "dashboard") loadRecordsAndDashboard();
-  if (viewName === "templates") renderTemplatesGrid();
-  if (viewName === "history") runHistorySearch();
-  if (viewName === "master") renderMasterManager();
+  if (target === "history") runHistorySearch();
+  if (target === "master") renderMasterManager();
+}
+
+function populateFormatDropdown() {
+  const sel = $("#mfqFormatSelect");
+  if (!sel) return;
+  const activeTemplates = (qState.templates || []).filter((t) => t.status === "active");
+  const list = activeTemplates.length ? activeTemplates : (qState.templates || []);
+  if (!list.length) return;
+  sel.innerHTML = list
+    .map((t) => `<option value="${esc(t.format_id)}">${esc(t.code)}: ${esc(t.short_name || t.name)}</option>`)
+    .join("");
+  if (qState.activeFormatId && list.some((t) => t.format_id === qState.activeFormatId)) {
+    sel.value = qState.activeFormatId;
+  }
 }
 
 // ── Bootstrap & Data Loading ──────────────────────────────────────────────────
@@ -232,14 +245,18 @@ export async function initQuotationModule(ctx = {}) {
     qState.masterData = mdRes.master_data || qState.masterData;
     updateBrandingState(brRes.assets || []);
     populatePresetDropdowns();
-    renderTemplatesGrid();
+    populateFormatDropdown();
 
     if (activeProj && qState.lastPrefilledProjectId !== activeProj.id && !qState.editingId) {
       await prefillFromActiveDrawing(false);
     } else if (!qState.inputs) {
-      await loadStarter("format_01", "sample", false);
+      await loadStarter(qState.activeFormatId || "format_01", "blank", false);
     }
     await loadRecordsAndDashboard();
+    if ($("#mfqSavedCountPill")) {
+      $("#mfqSavedCountPill").textContent = String((qState.records || []).length);
+    }
+    switchView(qState.view || "builder");
   } catch (err) {
     toast(`Quotation module load error: ${err.message}`, true);
   }
@@ -255,6 +272,17 @@ export function onExternalQuotationUpdated(quote) {
 function bindStaticEvents() {
   $$("#mfqSubnav [data-mfq-view]").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.mfqView));
+  });
+
+  $("#mfqFormatSelect")?.addEventListener("change", async (e) => {
+    const fmtId = e.target.value || "format_01";
+    qState.activeFormatId = fmtId;
+    const activeProj = qState.ctx.getProject?.();
+    if (activeProj && !qState.editingId) {
+      await prefillFromActiveDrawing(true);
+    } else {
+      await loadStarter(fmtId, "blank", true);
+    }
   });
 
   $$("[data-mfq-action]").forEach((card) => {
@@ -1172,6 +1200,9 @@ function renderBuilderAll() {
   const fmtMeta = qState.templates.find((t) => t.format_id === fmtId);
   if ($("#mfqActiveFormatBadge")) {
     $("#mfqActiveFormatBadge").textContent = fmtMeta ? `${fmtMeta.code}: ${fmtMeta.short_name}` : "Format 01: GUIC";
+  }
+  if ($("#mfqFormatSelect") && fmtId) {
+    $("#mfqFormatSelect").value = fmtId;
   }
   if ($("#mfqPreviewTitle")) {
     const code = fmtMeta ? fmtMeta.code.toUpperCase() : "FORMAT 01";
@@ -2296,6 +2327,9 @@ async function loadRecordsAndDashboard() {
     const res = await qApi("/records");
     qState.records = res.records || [];
     const total = qState.records.length;
+    if ($("#mfqSavedCountPill")) {
+      $("#mfqSavedCountPill").textContent = String(total);
+    }
     const finals = qState.records.filter((r) => r.status === "final").length;
     const drafts = qState.records.filter((r) => r.status === "draft").length;
     const activeFormats = qState.templates.filter((t) => t.status === "active").length;
@@ -2364,8 +2398,7 @@ function renderTemplatesGrid() {
           <div class="row" style="gap:8px;margin-top:auto;padding-top:10px">
             ${
               active
-                ? `<button type="button" class="btn primary sm" data-tpl-blank="${esc(t.format_id)}">Start Blank</button>
-                   <button type="button" class="btn sm" data-tpl-sample="${esc(t.format_id)}">${t.format_id === "format_01" ? "Load NSK Sample" : "Load Sample"}</button>`
+                ? `<button type="button" class="btn primary sm" data-tpl-blank="${esc(t.format_id)}">Start Quotation</button>`
                 : `<button type="button" class="btn sm" disabled>Awaiting Excel / PDF Template</button>`
             }
           </div>

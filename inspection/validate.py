@@ -1442,21 +1442,29 @@ def _extract_general_tolerance_lookup(layout: dict[str, Any] | None, tokens: lis
             if tb_toks:
                 texts.append(" ".join(tb_toks))
     combined_tb = "\n".join(texts)
+    if combined_tb:
+        combined_tb = re.sub(r"\b[I1l|][S5][O0]\s*2768\b", "ISO 2768", combined_tb, flags=re.IGNORECASE)
+        combined_tb = re.sub(r"(?<=\s)#(?=\s*\d)", "±", combined_tb)
+        combined_tb = re.sub(r"(?<=\d)\s*\$(?=\s|$)", "°", combined_tb)
     parsed_gt = parse_general_tolerance(combined_tb) if combined_tb.strip() else GeneralToleranceLookup()
     if parsed_gt and (parsed_gt.place_tolerances or parsed_gt.iso_class or parsed_gt.angular_tolerance is not None):
         return parsed_gt
     # Fallback regex for compact tables: "0 PLACE ±1 1 PLACE ±0.5 2 PLACE ±0.25 ANGLE ±2"
     if combined_tb:
         gt = GeneralToleranceLookup(raw_text=combined_tb)
-        for m in re.finditer(r"(\d)\s*(?:PLACE|DEC(?:IMAL)?S?)\s*[±\+\-]*\s*(\d+(?:\.\d+)?|\.\d+)", combined_tb, re.IGNORECASE):
+        for m in re.finditer(r"(\d)\s*(?:PLACE|DEC(?:IMAL)?S?)\s*[±\+\-:=#]+\s*(\d+(?:\.\d+)?|\.\d+)", combined_tb, re.IGNORECASE):
             try:
-                gt.place_tolerances[int(m.group(1))] = float(m.group(2))
+                pv = float(m.group(2))
+                if 0.0 < pv <= 5.0:
+                    gt.place_tolerances[int(m.group(1))] = pv
             except ValueError:
                 pass
-        am = re.search(r"ANGLE\s*[±\+\-]*\s*(\d+(?:\.\d+)?|\.\d+)", combined_tb, re.IGNORECASE)
+        am = re.search(r"\bANGLES?\s*[±\+\-:=#]+\s*(\d+(?:\.\d+)?|\.\d+)", combined_tb, re.IGNORECASE)
         if am:
             try:
-                gt.angular_tolerance = float(am.group(1))
+                av = float(am.group(1))
+                if 0.0 < av <= 10.0:
+                    gt.angular_tolerance = av
             except ValueError:
                 pass
         if gt.place_tolerances or gt.angular_tolerance is not None:
@@ -1656,11 +1664,26 @@ def verify_and_recover_results(
         if any(_pt_in_bbox(bcx, bcy, reg, pad=max(20.0, bw_b * 0.6)) for reg in skip_regions):
             continue
 
-        # 1. Try unballooned characteristic (or replace temporary auto-added balloon) on the same horizontal row
+        # 1. Try unballooned characteristic (or replace temporary auto-added balloon) on the same horizontal row (both left & right)
         best_target: dict[str, Any] | None = None
         best_score = 1e9
         best_from_ref = False
         b_is_existing = str(b.get("balloon_source") or "existing") not in ("auto", "added")
+
+        def _has_horiz_leader_ink(t_box: list[float]) -> bool:
+            if gray is None or getattr(gray, "size", 0) == 0:
+                return False
+            gh_i, gw_i = int(gray.shape[0]), int(gray.shape[1])
+            tx_i, ty_i, tw_i, th_i = [float(v) for v in t_box[:4]]
+            tcy_i = ty_i + th_i / 2.0
+            cx0_i = max(0, int(bx + bw_b if tx_i >= bx else tx_i + tw_i))
+            cx1_i = min(gw_i, int(tx_i if tx_i >= bx else bx))
+            cy0_i = max(0, int(min(bcy, tcy_i) - max(6.0, 0.35 * bh_b)))
+            cy1_i = min(gh_i, int(max(bcy, tcy_i) + max(6.0, 0.35 * bh_b)))
+            if cx1_i <= cx0_i + 6 or cy1_i <= cy0_i:
+                return False
+            return float(np.mean(np.any(gray[cy0_i:cy1_i, cx0_i:cx1_i] < 185, axis=0))) >= 0.50
+
         for c in chars:
             c_bnum = c.get("balloon_number")
             c_is_auto = str(c.get("balloon_source") or "") in ("auto", "added")
@@ -1670,14 +1693,18 @@ def verify_and_recover_results(
             cx, cy, cw_b, ch_b = [float(v) for v in cb[:4]]
             ccx, ccy = cx + cw_b / 2.0, cy + ch_b / 2.0
             dy = abs(ccy - bcy)
-            if dy <= max(26.0, 0.95 * max(bh_b, ch_b)) and -160.0 <= (ccx - bcx) <= max(260.0, 4.5 * bw_b):
-                score = dy * 2.5 + abs(ccx - bcx) * 0.35 + (15.0 if c_is_auto else 0.0)
+            gap_h = max(cx - (bx + bw_b), bx - (cx + cw_b))
+            max_h_dir = max(260.0, 4.5 * bw_b)
+            if dy <= max(26.0, 0.95 * max(bh_b, ch_b)) and (
+                -16.0 <= gap_h <= max_h_dir or (max_h_dir < gap_h <= 620.0 and _has_horiz_leader_ink(cb))
+            ):
+                score = dy * 2.5 + max(0.0, gap_h) * 0.35 + (15.0 if c_is_auto else 0.0)
                 if score < best_score:
                     best_score = score
                     best_target = c
                     best_from_ref = False
 
-        # 2. If none found, promote an unlinked same-row reference item (e.g. "(25)" opposite balloon 2)
+        # 2. If none found, promote an unlinked same-row reference item (both left & right, e.g. "(25.4)" opposite balloon 16)
         if best_target is None:
             for r in ref_items:
                 if r.get("balloon_number") is not None:
@@ -1686,8 +1713,12 @@ def verify_and_recover_results(
                 rx, ry, rw_b, rh_b = [float(v) for v in rb[:4]]
                 rcx, rcy = rx + rw_b / 2.0, ry + rh_b / 2.0
                 dy = abs(rcy - bcy)
-                if dy <= max(22.0, 0.90 * max(bh_b, rh_b)) and -10.0 <= (rx - (bx + bw_b)) <= max(160.0, 4.5 * bw_b):
-                    score = dy * 2.5 + abs(rx - (bx + bw_b)) * 0.35
+                gap_r = max(rx - (bx + bw_b), bx - (rx + rw_b))
+                max_r_dir = max(180.0, 4.5 * bw_b)
+                if dy <= max(22.0, 0.90 * max(bh_b, rh_b)) and (
+                    -10.0 <= gap_r <= max_r_dir or (max_r_dir < gap_r <= 560.0 and _has_horiz_leader_ink(rb))
+                ):
+                    score = dy * 2.5 + max(0.0, gap_r) * 0.35
                     if score < best_score:
                         best_score = score
                         best_target = r

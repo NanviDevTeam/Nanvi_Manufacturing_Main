@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, PlainTextResponse
 from app.db import init_db
 from app.modules.drawing_to_3d.routes import router as d3_router
+from app.modules.metrology.routes import router as metrology_router
 from app.modules.quotations.routes import router as quotations_v2_router
 from app.assistant.routes import router as assistant_router, store as assistant_store
 from app.assistant import llm as assistant_llm
@@ -46,6 +47,7 @@ async def _static_cache_headers(request: Request, call_next):
 
 init_db()
 app.include_router(d3_router)
+app.include_router(metrology_router)
 app.include_router(quotations_v2_router)
 app.include_router(assistant_router)
 app.include_router(inspection_router)

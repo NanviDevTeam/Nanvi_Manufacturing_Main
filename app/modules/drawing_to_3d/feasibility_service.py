@@ -18,9 +18,14 @@ from app.db import (
     TfcDecisionRecord,
 )
 from .intelligence import (
+    GDT_SYMBOLS,
+    VALID_GDT_CATEGORIES,
+    VALID_GDT_CONTROL_KEYS,
     classify_cad_geometry,
     evaluate_gdt_characteristic_feasibility,
     extract_gdt_from_drawing_data,
+    is_valid_gdt_control,
+    normalize_gdt_control_key,
     parse_feature_control_frame,
     recommend_instrument,
 )
@@ -170,6 +175,7 @@ def _param_dict(r: DrawingParameter) -> dict[str, Any]:
         # Structured engineering interpretation kept strictly separate
         "interpreted_value": _loads(r.interpreted_value, {}),
         "category": r.category,
+        "inspection_row_id": r.inspection_row_id or "",
         "balloon_number": r.balloon_number,
         "measurement_system": r.measurement_system,
         "measurement_system_assessment": r.measurement_system_assessment,
@@ -211,9 +217,12 @@ def sync_project_parameters(db: Session, proj: DrawingProject) -> list[dict[str,
             cat = "datum"
         elif ir.get("category") == "note":
             cat = "note"
+        elif ir.get("category") == "reference":
+            cat = "reference"
         pkey = f"boc_{ir.get('id') or idx}"
-        raw_orig = str(ir.get("original_value") or ir.get("characteristic") or "").strip()
-        if not raw_orig:
+        live_spec = str(ir.get("specification") or ir.get("characteristic") or ir.get("original_value") or "").strip()
+        raw_ocr = str(ir.get("original_value") or live_spec).strip()
+        if not live_spec:
             continue
         interp = {
             "nominal": ir.get("nominal"),
@@ -222,31 +231,39 @@ def sync_project_parameters(db: Session, proj: DrawingProject) -> list[dict[str,
             "min": ir.get("min"),
             "max": ir.get("max"),
             "unit": ir.get("unit") or "",
-            "source_text": ir.get("characteristic") or raw_orig,
+            "classification": ir.get("classification") or "none",
+            "description": ir.get("description") if ir.get("description") is not None else (ir.get("notes") or ""),
+            "source_text": live_spec,
+            "raw_ocr_value": raw_ocr,
             "clarification": (
-                f"Interpreted from '{raw_orig}' -> nominal {ir.get('nominal')} {ir.get('unit') or ''}".strip()
-                if str(ir.get("characteristic") or "").strip() != raw_orig or ir.get("nominal") is not None
+                f"Interpreted from '{live_spec}' -> nominal {ir.get('nominal')} {ir.get('unit') or ''}".strip()
+                if raw_ocr != live_spec or ir.get("nominal") is not None
                 else ""
             ),
         }
         band_mm = _tol_band_in_mm(ir.get("nominal"), ir.get("tol_plus"), ir.get("tol_minus"), ir.get("unit") or "mm")
-        desc = _friendly_param_description(pkey, raw_orig, cat, ir.get("view") or "", ir.get("notes") or "")
-        seen_specs.add((cat.split(":")[0], raw_orig.lower()))
+        explicit_part_desc = str(ir.get("part_description") or "").strip()
+        seen_specs.add((cat.split(":")[0], live_spec.lower()))
         candidates.append({
             "parameter_key": pkey,
-            "parameter_description": desc,
-            "original_value": raw_orig,
+            "parameter_description": explicit_part_desc,
+            "explicit_part_description": explicit_part_desc,
+            "is_boc_row": True,
+            "original_value": live_spec,
+            "raw_ocr_value": raw_ocr,
             "interpreted_value": interp,
             "category": cat,
             "source_dim_id": None,
             "inspection_row_id": str(ir.get("id") or ""),
-            "balloon_number": str(ir.get("balloon") or ""),
+            "balloon_number": str(ir.get("balloon") if ir.get("balloon") is not None else ""),
             "tol_band_mm": band_mm,
             "internal_meta": {
                 "unit": ir.get("unit") or "",
                 "type": ir.get("type") or cat,
+                "classification": ir.get("classification") or "none",
                 "confidence": ir.get("confidence"),
                 "view": ir.get("view") or "",
+                "raw_ocr_value": raw_ocr,
             },
         })
 
@@ -286,11 +303,12 @@ def sync_project_parameters(db: Session, proj: DrawingProject) -> list[dict[str,
                 ).strip(),
                 "source_location": d.source_location,
             }
-        desc = d.parameter_description or _friendly_param_description(d.dimension_name, orig_raw, cat, notes=d.source_location)
+        desc = str(d.parameter_description or "").strip()
         existing_rec = by_key.get(pkey)
         candidates.append({
             "parameter_key": pkey,
             "parameter_description": existing_rec.parameter_description if existing_rec and existing_rec.parameter_description else desc,
+            "is_boc_row": False,
             "original_value": orig_raw,
             "interpreted_value": interp,
             "category": cat,
@@ -329,9 +347,13 @@ def sync_project_parameters(db: Session, proj: DrawingProject) -> list[dict[str,
         serial += 1
         rec = by_key.get(c["parameter_key"])
         ms_inst, ms_assess = _assess_measurement_system(
-            c["parameter_description"], c["original_value"], c["tol_band_mm"], c["category"]
+            c["parameter_description"] or c["category"], c["original_value"], c["tol_band_mm"], c["category"]
         )
         mfg_proc = _infer_mfg_process(c["category"], geom_class, c["tol_band_mm"])
+        meta_out = dict(c["internal_meta"] or {})
+        meta_out["suggested_measurement_system"] = ms_inst[:200]
+        meta_out["suggested_manufacturing_process"] = mfg_proc[:200]
+        meta_out["manual_defaults_v2"] = True
         if rec is None:
             rec = DrawingParameter(
                 id=uuid.uuid4().hex[:16],
@@ -346,31 +368,163 @@ def sync_project_parameters(db: Session, proj: DrawingProject) -> list[dict[str,
                 source_dim_id=c["source_dim_id"],
                 inspection_row_id=c["inspection_row_id"],
                 balloon_number=c["balloon_number"],
-                measurement_system=ms_inst[:200],
+                # Leave Measurement System & Manufacturing Process empty until user selects/types them
+                measurement_system="",
                 measurement_system_assessment=ms_assess[:255],
-                manufacturing_process=mfg_proc[:200],
+                manufacturing_process="",
                 measurement_feasibility=c.get("init_feasibility", "Pending Verification"),
                 measurement_comments=c.get("init_comments", ""),
                 manufacturing_feasibility="Pending Verification",
                 manufacturing_comments="",
                 work_standard_status="Pending Verification",
                 work_standard_comments="",
-                internal_meta_json=json.dumps(c["internal_meta"], default=str),
+                internal_meta_json=json.dumps(meta_out, default=str),
             )
             db.add(rec)
             by_key[c["parameter_key"]] = rec
         else:
-            # Update interpretation/assessment WITHOUT ever modifying rec.original_value!
+            old_meta = _loads(rec.internal_meta_json, {})
+            was_migrated = bool(old_meta.get("manual_defaults_v2"))
             rec.serial_number = serial
+            if c.get("is_boc_row"):
+                # Always mirror live user-edited Review Table columns (including empty) universally across app
+                rec.parameter_description = str(c.get("explicit_part_description") or "")[:255]
+                rec.original_value = str(c["original_value"])[:255]
+                rec.category = str(c["category"])[:40]
+                rec.balloon_number = str(c.get("balloon_number") or "")[:32]
+                rec.inspection_row_id = str(c.get("inspection_row_id") or "")[:64]
+            if not was_migrated:
+                # Clear legacy auto-populated boilerplate on pre-existing rows while keeping any custom user entries
+                if (rec.measurement_system or "").strip() == ms_inst[:200].strip():
+                    rec.measurement_system = ""
+                if (rec.manufacturing_process or "").strip() == mfg_proc[:200].strip():
+                    rec.manufacturing_process = ""
             rec.interpreted_value = json.dumps(c["interpreted_value"], default=str)
-            rec.measurement_system = rec.measurement_system or ms_inst[:200]
             rec.measurement_system_assessment = ms_assess[:255]
-            rec.manufacturing_process = rec.manufacturing_process or mfg_proc[:200]
-            rec.internal_meta_json = json.dumps(c["internal_meta"], default=str)
+            rec.internal_meta_json = json.dumps(meta_out, default=str)
         out_records.append(rec)
+
+    # Prune BoC DrawingParameter rows that were deleted from the Manufacturing Feasibility Review table
+    active_keys = {c["parameter_key"] for c in candidates}
+    if insp is not None:
+        for old_rec in existing_rows:
+            if str(old_rec.parameter_key or "").startswith("boc_") and old_rec.parameter_key not in active_keys:
+                db.delete(old_rec)
 
     db.commit()
     return [_param_dict(r) for r in sorted(out_records, key=lambda x: x.serial_number)]
+
+
+def _sync_part_descriptions_to_inspection_state(pid: str, row_desc_map: dict[str, str]) -> None:
+    """Propagate Parameter Description edits from Unified Feasibility back to inspection_state.json."""
+    if not row_desc_map:
+        return
+    state_path = _inspection_dir(pid) / "inspection_state.json"
+    if not state_path.is_file():
+        return
+    try:
+        state_data = _loads(state_path.read_text(encoding="utf-8"), None)
+        if not isinstance(state_data, dict):
+            return
+        changed = False
+        val = state_data.get("validated") or {}
+        for bucket in ("all_items", "items", "characteristics", "reference_items", "datum_links", "notes"):
+            for it in val.get(bucket) or []:
+                if isinstance(it, dict):
+                    iid = str(it.get("id") or "")
+                    if iid in row_desc_map and str(it.get("part_description") or "") != row_desc_map[iid]:
+                        it["part_description"] = row_desc_map[iid]
+                        changed = True
+        for r in state_data.get("rows") or []:
+            if isinstance(r, dict):
+                rid = str(r.get("id") or "")
+                if rid in row_desc_map and str(r.get("part_description") or "") != row_desc_map[rid]:
+                    r["part_description"] = row_desc_map[rid]
+                    changed = True
+        if changed:
+            tmp_path = state_path.with_name(f".{state_path.name}.{uuid.uuid4().hex}.tmp")
+            tmp_path.write_text(json.dumps(state_data, indent=2, ensure_ascii=False, default=str), encoding="utf-8")
+            tmp_path.replace(state_path)
+    except Exception:
+        pass
+
+
+def _find_matching_gdt_records(
+    gdt_rows: list[GdtFeasibilityRecord],
+    param: DrawingParameter,
+) -> list[GdtFeasibilityRecord]:
+    """Find GdtFeasibilityRecord row(s) universally linked to a DrawingParameter."""
+    matches: list[GdtFeasibilityRecord] = []
+    p_id = str(param.id or "")
+    p_insp = str(param.inspection_row_id or "")
+    if not p_insp and str(param.parameter_key or "").startswith("boc_"):
+        p_insp = str(param.parameter_key)[4:]
+    p_spec = str(param.original_value or "").strip().lower()
+    p_meta = _loads(param.internal_meta_json, {})
+    p_raw_ocr = str(p_meta.get("raw_ocr_value") or "").strip().lower()
+
+    for g in gdt_rows:
+        g_interp = _loads(g.interpreted_value, {})
+        g_pid = str(g_interp.get("linked_param_id") or "")
+        g_insp = str(g_interp.get("inspection_row_id") or "")
+        g_spec = str(g.original_value or "").strip().lower()
+        if (
+            (p_id and g_pid == p_id)
+            or (p_insp and g_insp == p_insp)
+            or (p_spec and g_spec == p_spec)
+            or (p_raw_ocr and g_spec == p_raw_ocr)
+        ):
+            matches.append(g)
+    return matches
+
+
+def _find_matching_param_for_gdt(
+    param_rows: list[DrawingParameter],
+    gdt_rec: GdtFeasibilityRecord,
+) -> DrawingParameter | None:
+    """Find the DrawingParameter universally linked to a GdtFeasibilityRecord."""
+    g_interp = _loads(gdt_rec.interpreted_value, {})
+    g_pid = str(g_interp.get("linked_param_id") or "")
+    g_insp = str(g_interp.get("inspection_row_id") or "")
+    g_spec = str(gdt_rec.original_value or "").strip().lower()
+
+    if g_pid:
+        for p in param_rows:
+            if p.id == g_pid:
+                return p
+    if g_insp:
+        for p in param_rows:
+            p_insp = str(p.inspection_row_id or "")
+            if not p_insp and str(p.parameter_key or "").startswith("boc_"):
+                p_insp = str(p.parameter_key)[4:]
+            if p_insp == g_insp:
+                return p
+    if g_spec:
+        for p in param_rows:
+            if str(p.original_value or "").strip().lower() == g_spec:
+                return p
+            p_meta = _loads(p.internal_meta_json, {})
+            if str(p_meta.get("raw_ocr_value") or "").strip().lower() == g_spec:
+                return p
+    return None
+
+
+def _refresh_egf01_if_exists(db: Session, proj: DrawingProject) -> None:
+    """Keep any persisted EG-F-01 report synchronized whenever upstream feasibility/review columns change."""
+    try:
+        from app.modules.feasibility_report.generator import sync_egf01_if_present
+        sync_egf01_if_present(db, proj)
+    except Exception:
+        pass
+
+
+def propagate_universal_sync(db: Session, proj: DrawingProject) -> dict[str, Any]:
+    """Synchronize DrawingParameter, GdtFeasibilityRecord, TFC rollup, and EG-F-01 report universally."""
+    params = sync_project_parameters(db, proj)
+    gdts = sync_project_gdt_feasibility(db, proj)
+    tfc = get_or_init_tfc(db, proj)
+    _refresh_egf01_if_exists(db, proj)
+    return {"parameters": params, "gdt_controls": gdts, "tfc": tfc}
 
 
 def update_parameter_feasibility(
@@ -379,21 +533,28 @@ def update_parameter_feasibility(
     updates: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Persist Measurement/Manufacturing/IWS Yes/No selections and Engineer Comments.
-    Strictly preserves original_value immutably."""
+    Universally propagates changes to linked GD&T records, inspection_state.json, ExtractedDimension, and EG-F-01."""
     sync_project_parameters(db, proj)
     rows = db.query(DrawingParameter).filter(DrawingParameter.drawing_id == proj.id).all()
+    gdt_rows = db.query(GdtFeasibilityRecord).filter(GdtFeasibilityRecord.drawing_id == proj.id).all()
     by_id = {r.id: r for r in rows}
     by_key = {r.parameter_key: r for r in rows}
     dims_by_id = {d.id: d for d in proj.dimensions}
 
     now = dt.datetime.utcnow()
+    insp_desc_updates: dict[str, str] = {}
     for u in updates:
         rec = by_id.get(str(u.get("id") or "")) or by_key.get(str(u.get("parameter_key") or u.get("parameter") or ""))
         if not rec:
             continue
         # Never mutate rec.original_value!
-        if "parameter_description" in u and str(u["parameter_description"] or "").strip():
-            rec.parameter_description = str(u["parameter_description"]).strip()[:255]
+        if "parameter_description" in u and u["parameter_description"] is not None:
+            new_desc = str(u["parameter_description"]).strip()[:255]
+            rec.parameter_description = new_desc
+            if rec.inspection_row_id:
+                insp_desc_updates[rec.inspection_row_id] = new_desc
+            elif str(rec.parameter_key or "").startswith("boc_"):
+                insp_desc_updates[str(rec.parameter_key)[4:]] = new_desc
         if "measurement_feasibility" in u or "feasibility_status" in u:
             rec.measurement_feasibility = _norm_status(u.get("measurement_feasibility", u.get("feasibility_status")))
         if "measurement_comments" in u or "engineer_comments" in u:
@@ -407,14 +568,38 @@ def update_parameter_feasibility(
         if "work_standard_comments" in u:
             rec.work_standard_comments = str(u["work_standard_comments"] or "")
         if "measurement_system" in u and u["measurement_system"] is not None:
-            rec.measurement_system = str(u["measurement_system"])[:200]
+            rec.measurement_system = str(u["measurement_system"]).strip()[:200]
         if "manufacturing_process" in u and u["manufacturing_process"] is not None:
-            rec.manufacturing_process = str(u["manufacturing_process"])[:200]
+            rec.manufacturing_process = str(u["manufacturing_process"]).strip()[:200]
         if "proposed_interpretation" in u:
             interp = _loads(rec.interpreted_value, {})
             interp["proposed_interpretation"] = str(u["proposed_interpretation"] or "")
             rec.interpreted_value = json.dumps(interp, default=str)
         rec.updated_at = now
+
+        # Universal sync -> linked GD&T records (for GD&T rows in Manufacturing Feasibility Study)
+        linked_gdts = _find_matching_gdt_records(gdt_rows, rec)
+        for g in linked_gdts:
+            g_interp = _loads(g.interpreted_value, {})
+            g_interp["linked_param_id"] = rec.id
+            if rec.inspection_row_id:
+                g_interp["inspection_row_id"] = rec.inspection_row_id
+            if "manufacturing_feasibility" in u:
+                g.engineer_achievable = rec.manufacturing_feasibility
+            if "manufacturing_comments" in u:
+                g.engineer_comments = rec.manufacturing_comments
+            if "measurement_system" in u and u["measurement_system"] is not None:
+                ms_val = rec.measurement_system.strip()
+                g_interp["custom_inspection_instrument"] = ms_val
+                if ms_val:
+                    g.inspection_instrument = ms_val[:200]
+            if "manufacturing_process" in u and u["manufacturing_process"] is not None:
+                mp_val = rec.manufacturing_process.strip()
+                g_interp["custom_recommended_process"] = mp_val
+                if mp_val:
+                    g.recommended_process = mp_val[:200]
+            g.interpreted_value = json.dumps(g_interp, default=str)
+            g.updated_at = now
 
         # Also sync linked ExtractedDimension engineer review fields without touching original_text/original_value
         if rec.source_dim_id and rec.source_dim_id in dims_by_id:
@@ -426,7 +611,11 @@ def update_parameter_feasibility(
             d.engineer_comments = rec.measurement_comments
 
     db.commit()
-    return sync_project_parameters(db, proj)
+    if insp_desc_updates:
+        _sync_part_descriptions_to_inspection_state(proj.id, insp_desc_updates)
+    params_out = sync_project_parameters(db, proj)
+    _refresh_egf01_if_exists(db, proj)
+    return params_out
 
 
 def _gdt_record_dict(r: GdtFeasibilityRecord) -> dict[str, Any]:
@@ -435,6 +624,8 @@ def _gdt_record_dict(r: GdtFeasibilityRecord) -> dict[str, Any]:
     return {
         "id": r.id,
         "characteristic_key": r.characteristic_key,
+        "linked_param_id": interp.get("linked_param_id") or "",
+        "inspection_row_id": interp.get("inspection_row_id") or "",
         "category": r.category,
         "symbol": r.symbol,
         "name": r.control_name,
@@ -459,83 +650,20 @@ def _gdt_record_dict(r: GdtFeasibilityRecord) -> dict[str, Any]:
     }
 
 
-def _evaluate_non_gdt_symbol_control(
-    ctrl: dict[str, Any],
-    *,
-    material_name: str = "",
-    geom_type: str = "prismatic_milled",
-) -> dict[str, Any]:
-    """Build all 9 automated system columns for surface finish, size, hole, radius, chamfer & angle detections."""
-    cat = str(ctrl.get("category") or "Size")
-    ckey = str(ctrl.get("control_key") or "linear")
-    tol_band = ctrl.get("tol_band_mm")
-    raw = str(ctrl.get("raw") or "")
-    insp_inst = str(ctrl.get("inspection") or recommend_instrument(feature_name=raw or ckey))
-    is_rot = "turn" in (geom_type or "").lower()
-    mat_low = (material_name or "").lower()
-    is_tough = any(k in mat_low for k in ("stainless", "316", "304", "titanium", "inconel", "hardened", "tool steel"))
-
-    if ckey == "surface_finish":
-        ra_v = ctrl.get("ra_um")
-        if ra_v is not None and ra_v <= 0.4:
-            sys_st = "Verification Required"
-            reason = f"Fine finish ({ra_v:g} µm) requires cylindrical/surface grinding or honing and stylus profilometer verification."
-            proc = "Precision Grinding / Honing"
-            mcap = "Grinding Ra 0.1–0.4 µm | Standard CNC Ra 0.8–3.2 µm"
-        else:
-            sys_st = "Yes"
-            reason = f"Surface finish {raw} achievable on standard finish CNC pass; inspect via {insp_inst}."
-            proc = "Finish CNC Turning / Milling"
-            mcap = "Standard Finish CNC Pass (Ra 0.8–3.2 µm)"
-        return {
-            "system_achievable": sys_st,
-            "system_reason": reason,
-            "recommended_process": proc,
-            "machine_capability": mcap,
-            "tooling_fixture_notes": "Use sharp wiper/carbide finish insert, flood coolant, and vibration-damped clamping.",
-            "inspection_instrument": insp_inst,
-        }
-
-    proc = "CNC Turning / Boring Center" if is_rot or ckey in ("diameter", "hole", "thread") else "3-Axis / 4-Axis CNC Machining Center"
-    mcap = "Standard CNC (±0.015 mm) | Boring/Reaming (±0.008 mm)"
-    if tol_band is None:
-        return {
-            "system_achievable": "Verification Required",
-            "system_reason": f"Feature '{raw}' has no explicit ± tolerance; verify applicable general tolerance (ISO 2768) & gage resolution.",
-            "recommended_process": proc,
-            "machine_capability": mcap,
-            "tooling_fixture_notes": "Rigid datum clamping; confirm general tolerance table from title block before production.",
-            "inspection_instrument": insp_inst,
-        }
-    if tol_band <= 0.010:
-        return {
-            "system_achievable": "No" if is_tough else "Verification Required",
-            "system_reason": f"Tight total tolerance band ({tol_band:g} mm) exceeds standard CNC repeatability (±0.015 mm); requires grinding/reaming & CMM/Air Gauge (10:1 GRR).",
-            "recommended_process": "Precision Grinding / Jig Boring / Honing",
-            "machine_capability": "Precision Grinding / Jig Boring (±0.003–0.005 mm)",
-            "tooling_fixture_notes": "Zero-point rigid fixture with thermal soak and dedicated precision bore/air gauge.",
-            "inspection_instrument": insp_inst,
-        }
-    if tol_band <= 0.030:
-        return {
-            "system_achievable": "Verification Required" if is_tough else "Yes",
-            "system_reason": f"Total tolerance band ({tol_band:g} mm) achievable via finish boring/CNC pass under 10:1 gage verification ({insp_inst}).",
-            "recommended_process": proc,
-            "machine_capability": mcap,
-            "tooling_fixture_notes": "Semi-finish + finish pass with calibrated tool offset verification.",
-            "inspection_instrument": insp_inst,
-        }
-    return {
-        "system_achievable": "Yes",
-        "system_reason": f"Total tolerance band ({tol_band:g} mm) comfortably within standard CNC capability; inspect via {insp_inst}.",
-        "recommended_process": proc,
-        "machine_capability": mcap,
-        "tooling_fixture_notes": "Standard CNC setup & first-off dimensional check.",
-        "inspection_instrument": insp_inst,
-    }
+GDT_ONLY_ERROR_MSG = (
+    "Only valid ASME Y14.5 / ISO 1101 GD&T Feature Control Frames and symbols are allowed "
+    "(⎯ ⏥ ○ ⌭ ⌒ ⌓ ∠ ⊥ ∥ ⌖ ◎ ⌯ ↗ ⌰ — Form, Orientation, Location, Profile, Runout). "
+    "Linear dimensions, diameter/size (Ø), radius (R), chamfer, thread (M), and surface roughness (Ra/Rz) "
+    "are not allowed in the GD&T section."
+)
 
 
 def _collect_real_gdt_controls(proj: DrawingProject) -> list[dict[str, Any]]:
+    """Collect ONLY genuine ASME Y14.5 / ISO 1101 GD&T Feature Control Frames.
+
+    Strictly excludes non-GD&T linear dimensions, diameter/bore sizes, radii, chamfers,
+    threads, plain angular dimensions, and surface finish callouts.
+    """
     analysis = _loads(proj.analysis_json, {})
     notes_info = analysis.get("notes_info") or {}
     words = analysis.get("ocr_words") or []
@@ -546,249 +674,177 @@ def _collect_real_gdt_controls(proj: DrawingProject) -> list[dict[str, Any]]:
         str(notes_info.get("tolerance_standard") or ""),
     ]
     ocr_text = " ".join(p for p in text_parts if p)
-    dims = [{"name": d.dimension_name, "value": d.dimension_value, "unit": d.unit, "original_text": d.original_text} for d in proj.dimensions]
+    dims = [
+        {"name": d.dimension_name, "value": d.dimension_value, "unit": d.unit, "original_text": d.original_text}
+        for d in proj.dimensions
+    ]
 
-    controls = extract_gdt_from_drawing_data(ocr_text, dimensions=dims)
-    seen_raw = {str(c.get("raw") or "").strip().lower() for c in controls}
+    controls: list[dict[str, Any]] = []
+    seen_raw: set[str] = set()
+    non_gdt_insp_specs: set[str] = set()
 
-    # Merge Stage 1-5 ALL detected 2D symbols & measurements (GD&T FCFs, Surface Finishes, Holes/Spotfaces, Radii, Chamfers, Angles, Linear Tol)
+    # 1. Pull ONLY genuine GD&T frames from Stage 1-5 inspection_state.json (live user-edited rows take priority)
     insp = _load_inspection_state(proj.id)
     validated = (insp or {}).get("validated") or {}
-    insp_chars = list(validated.get("characteristics") or [])
-    if not insp_chars and insp:
-        # Fallback to report rows when characteristics absent
-        for r in insp.get("rows") or []:
-            if r.get("category") in ("datum", "note", "reference"):
+    chars_by_id = {
+        str(c.get("id")): c
+        for c in (validated.get("characteristics") or [])
+        if isinstance(c, dict) and c.get("id")
+    }
+    insp_rows = list((insp or {}).get("rows") or [])
+
+    if insp_rows:
+        for r in insp_rows:
+            if not isinstance(r, dict):
                 continue
-            insp_chars.append({
-                "cls": (
-                    "gdt_frame" if str(r.get("type") or "").startswith("gdt")
-                    else "surface_finish" if r.get("type") == "surface_finish"
-                    else f"{r.get('type')}_dim" if r.get("type") in ("diameter", "radius", "chamfer", "angle", "linear")
-                    else "linear_dim"
-                ),
-                "text": r.get("characteristic") or "",
-                "original_value": r.get("original_value") or r.get("characteristic") or "",
-                "unit": r.get("unit") or "mm",
-                "parsed": {
-                    "nominal": r.get("nominal"),
-                    "tol_plus": r.get("tol_plus"),
-                    "tol_minus": r.get("tol_minus"),
-                    "min": r.get("min"),
-                    "max": r.get("max"),
-                    "unit": r.get("unit") or "mm",
-                    "type": str(r.get("type") or "").split(":")[0],
-                },
-            })
+            r_cat = str(r.get("category") or "inspectable").lower()
+            r_type = str(r.get("type") or "").lower()
+            rid = str(r.get("id") or "")
+            raw = str(r.get("specification") or r.get("characteristic") or r.get("original_value") or "").strip()
+            if not raw:
+                continue
+            it = chars_by_id.get(rid) or {}
+            cls_l = str(it.get("cls") or "").lower()
+            is_gdt_row = (r_cat == "inspectable") and (r_type.startswith("gdt") or cls_l == "gdt_frame")
+            if not is_gdt_row:
+                non_gdt_insp_specs.add(raw.lower())
+                continue
+            if raw.lower() in seen_raw:
+                continue
 
-    sheet_datums = sorted({
-        str(dl.get("text") or dl.get("balloon") or "").strip().upper()
-        for dl in (validated.get("datum_links") or [])
-        if str(dl.get("text") or "").strip()
-    })
-
-    for it in insp_chars:
-        cls_l = str(it.get("cls") or "").lower()
-        p = it.get("parsed") or {}
-        if p.get("is_reference") or p.get("kind") == "REFERENCE":
-            continue
-        raw = str(it.get("original_value") or it.get("raw_text") or it.get("text") or "").strip()
-        if not raw or raw.lower() in seen_raw:
-            continue
-
-        if cls_l == "gdt_frame":
-            seen_raw.add(raw.lower())
+            p = it.get("parsed") or {}
             parsed_fcf = parse_feature_control_frame(raw) or {}
-            ckey = str(p.get("characteristic") or parsed_fcf.get("control_key") or "position").lower()
-            val = p.get("value") if p.get("value") is not None else parsed_fcf.get("tolerance")
-            datums = (
-                list(p.get("datums") or [])
-                or [x for x in (p.get("datum_primary"), p.get("datum_secondary"), p.get("datum_tertiary")) if x]
-                or list(parsed_fcf.get("datums") or [])
+            type_hint = r_type.split(":", 1)[1] if ":" in r_type else (r_type[4:] if r_type.startswith("gdt_") else "")
+            ckey = normalize_gdt_control_key(
+                parsed_fcf.get("control_key") or p.get("characteristic") or type_hint
             )
+            if ckey not in VALID_GDT_CONTROL_KEYS:
+                continue
+            meta = GDT_SYMBOLS[ckey]
+            if not is_valid_gdt_control(
+                control_key=ckey,
+                category=meta["category"],
+                symbol=meta["symbol"],
+                raw=raw,
+            ):
+                continue
+
+            val = (
+                parsed_fcf.get("tolerance")
+                if parsed_fcf.get("tolerance") is not None
+                else (
+                    r.get("tol_plus")
+                    if r.get("tol_plus") is not None
+                    else (p.get("value") if p.get("value") is not None else r.get("max"))
+                )
+            )
+            datums = (
+                list(parsed_fcf.get("datums") or [])
+                or list(p.get("datums") or [])
+                or [x for x in (p.get("datum_primary"), p.get("datum_secondary"), p.get("datum_tertiary")) if x]
+            )
+            seen_raw.add(raw.lower())
             controls.append({
                 "raw": raw,
                 "control_key": ckey,
-                "name": parsed_fcf.get("name") or ckey.replace("_", " ").title(),
-                "symbol": p.get("symbol") or parsed_fcf.get("symbol") or "⌖",
-                "category": parsed_fcf.get("category") or (
-                    "Form" if ckey in ("flatness", "straightness", "circularity", "cylindricity")
-                    else "Orientation" if ckey in ("parallelism", "perpendicularity", "angularity")
-                    else "Runout" if "runout" in ckey
-                    else "Profile" if "profile" in ckey
-                    else "Location"
-                ),
+                "name": meta["name"],
+                "symbol": meta["symbol"],
+                "category": meta["category"],
                 "tolerance": float(val) if val is not None else None,
-                "modifier": p.get("material_condition") or parsed_fcf.get("modifier") or "RFS",
+                "modifier": parsed_fcf.get("modifier") or p.get("material_condition") or "RFS",
                 "datums": datums,
-                "diameter_zone": bool(p.get("diameter_zone") or "Ø" in raw or "⌀" in raw),
-                "inspection": parsed_fcf.get("inspection") or recommend_instrument(gdt_type=ckey),
+                "diameter_zone": bool(parsed_fcf.get("diameter_zone") or p.get("diameter_zone") or "Ø" in raw or "⌀" in raw),
+                "inspection": parsed_fcf.get("inspection") or meta["inspection"] or recommend_instrument(gdt_type=ckey),
+                "inspection_row_id": rid,
+                "parameter_key": f"boc_{rid}" if rid else "",
             })
-            continue
+    elif validated.get("characteristics"):
+        # Fallback when inspection_state has validated.characteristics without built rows
+        for it in validated.get("characteristics") or []:
+            if not isinstance(it, dict):
+                continue
+            cls_l = str(it.get("cls") or "").lower()
+            p = it.get("parsed") or {}
+            if p.get("is_reference") or p.get("kind") == "REFERENCE":
+                continue
+            raw = str(it.get("original_value") or it.get("raw_text") or it.get("text") or "").strip()
+            if not raw:
+                continue
+            if cls_l != "gdt_frame":
+                non_gdt_insp_specs.add(raw.lower())
+                continue
+            if raw.lower() in seen_raw:
+                continue
 
-        if cls_l == "surface_finish":
+            parsed_fcf = parse_feature_control_frame(raw) or {}
+            ckey = normalize_gdt_control_key(parsed_fcf.get("control_key") or p.get("characteristic"))
+            if ckey not in VALID_GDT_CONTROL_KEYS:
+                continue
+            meta = GDT_SYMBOLS[ckey]
+            if not is_valid_gdt_control(
+                control_key=ckey,
+                category=meta["category"],
+                symbol=meta["symbol"],
+                raw=raw,
+            ):
+                continue
+
+            val = parsed_fcf.get("tolerance") if parsed_fcf.get("tolerance") is not None else p.get("value")
+            datums = (
+                list(parsed_fcf.get("datums") or [])
+                or list(p.get("datums") or [])
+                or [x for x in (p.get("datum_primary"), p.get("datum_secondary"), p.get("datum_tertiary")) if x]
+            )
+            rid = str(it.get("id") or "")
             seen_raw.add(raw.lower())
-            param = str(p.get("parameter") or ("Rz" if "rz" in raw.lower() else "Ra"))
-            val_sf = p.get("value") if p.get("value") is not None else p.get("roughness_ra")
-            try:
-                val_f = float(val_sf) if val_sf is not None else None
-            except (TypeError, ValueError):
-                val_f = None
             controls.append({
                 "raw": raw,
-                "is_non_gdt_symbol": True,
-                "control_key": "surface_finish",
-                "name": f"Surface Roughness ({param})",
-                "symbol": "√",
-                "category": "Surface Texture",
-                "tolerance": val_f,
-                "ra_um": val_f,
-                "tolerance_zone_str": f"{param} ≤ {val_f:g} µm" if val_f is not None else raw,
-                "modifier": "MAX",
-                "datums": [],
-                "inspection": "Surface Profilometer / Roughness Tester",
+                "control_key": ckey,
+                "name": meta["name"],
+                "symbol": meta["symbol"],
+                "category": meta["category"],
+                "tolerance": float(val) if val is not None else None,
+                "modifier": parsed_fcf.get("modifier") or p.get("material_condition") or "RFS",
+                "datums": datums,
+                "diameter_zone": bool(parsed_fcf.get("diameter_zone") or p.get("diameter_zone") or "Ø" in raw or "⌀" in raw),
+                "inspection": parsed_fcf.get("inspection") or meta["inspection"] or recommend_instrument(gdt_type=ckey),
+                "inspection_row_id": rid,
+                "parameter_key": f"boc_{rid}" if rid else "",
             })
-            continue
 
-        # Any other detected geometric / dimensional measurement or symbol (Ø, ⌴, ⌵, ↧, R, ∠, M-thread, ± tolerance, THICKNESS)
-        has_symbol_or_tol = (
-            cls_l in ("diameter_dim", "radius_dim", "chamfer_dim", "angle_dim")
-            or p.get("tol_plus") is not None
-            or p.get("tol_minus") is not None
-            or p.get("depth") is not None
-            or p.get("thru")
-            or p.get("is_thickness")
-            or p.get("thread_designation")
-            or any(sym in raw for sym in ("Ø", "⌀", "ø", "⌴", "⌵", "↧", "↓", "°", "±", "R", "M"))
-        )
-        if not has_symbol_or_tol:
+    # 2. Merge genuine GD&T FCFs extracted from OCR text / notes / dimensions (strictly validated)
+    for c in extract_gdt_from_drawing_data(ocr_text, dimensions=dims):
+        raw = str(c.get("raw") or "").strip()
+        if not raw or raw.lower() in seen_raw or raw.lower() in non_gdt_insp_specs:
             continue
-
+        ckey = normalize_gdt_control_key(c.get("control_key"))
+        if ckey not in VALID_GDT_CONTROL_KEYS:
+            continue
+        meta = GDT_SYMBOLS[ckey]
+        if not is_valid_gdt_control(
+            control_key=ckey,
+            category=meta["category"],
+            symbol=meta["symbol"],
+            raw=raw,
+        ):
+            continue
         seen_raw.add(raw.lower())
-        unit = str(it.get("unit") or p.get("unit") or "mm")
-        nom = p.get("nominal")
-        tp = p.get("tol_plus")
-        tm = p.get("tol_minus")
-        p_note = str(p.get("note") or "").lower()
-        band_mm = _tol_band_in_mm(nom, tp, tm, unit)
-
-        if tp is not None and tm is not None:
-            if abs(float(tp) - float(tm)) <= 1e-6:
-                tol_z = f"±{float(tp):g} {unit}"
-            else:
-                tol_z = f"+{float(tp):g} / -{float(tm):g} {unit}"
-        elif "MAX" in raw.upper() and nom is not None:
-            tol_z = f"MAX {float(nom):g} {unit}"
-        elif "MIN" in raw.upper() and nom is not None:
-            tol_z = f"MIN {float(nom):g} {unit}"
-        elif "general tolerance" in p_note and band_mm is not None:
-            tol_z = f"±{band_mm / 2.0:g} mm (Gen Tol)"
-        else:
-            tol_z = "General / Unspecified"
-
-        if p.get("thread_designation"):
-            cat, sym, cname, ckey = "Thread / Size", "M", f"Thread {p['thread_designation']}", "thread"
-        elif cls_l == "diameter_dim":
-            if "spotface" in p_note or "SF" in raw.upper() or "⌴" in raw or "counterbore" in p_note or "CBORE" in raw.upper():
-                cat, sym, cname, ckey = "Size / Hole", "⌴", "Spotface / Counterbore", "hole"
-            elif "countersink" in p_note or "CSK" in raw.upper() or "⌵" in raw:
-                cat, sym, cname, ckey = "Size / Hole", "⌵", "Countersink Hole", "hole"
-            else:
-                cat, sym, cname, ckey = "Size / Hole", "Ø", "Diameter / Bore", "diameter"
-        elif cls_l == "radius_dim":
-            cat, sym, cname, ckey = "Form / Edge", "R", "Corner / Fillet Radius", "radius"
-        elif cls_l == "chamfer_dim":
-            cat, sym, cname, ckey = "Form / Edge", "∠", "Edge Chamfer", "chamfer"
-        elif cls_l == "angle_dim":
-            cat, sym, cname, ckey = "Orientation / Angle", "∠", "Angular Tolerance", "angle"
-        else:
-            if p.get("depth") is not None or "↧" in raw or "↓" in raw or "DEEP" in raw.upper():
-                cat, sym, cname, ckey = "Linear / Depth", "↧", "Feature Depth", "linear"
-            elif p.get("is_thickness"):
-                cat, sym, cname, ckey = "Linear Size", "↕", "Part Thickness", "linear"
-            else:
-                cat, sym, cname, ckey = "Linear Size", "↔", "Linear Feature Size", "linear"
-
-        mod_str = "MAX" if "MAX" in raw.upper() else ("MIN" if "MIN" in raw.upper() else ("MMC" if "Ⓜ" in raw else "As Specified"))
-        inst_str = recommend_instrument(feature_name=f"{cname} {raw}", tolerance_mm=band_mm)
-        controls.append({
-            "raw": raw,
-            "is_non_gdt_symbol": True,
-            "control_key": ckey,
-            "name": cname,
-            "symbol": sym,
-            "category": cat,
-            "tolerance": round(float(band_mm) / 2.0, 4) if band_mm is not None else None,
-            "tol_band_mm": band_mm,
-            "tolerance_zone_str": tol_z,
-            "modifier": mod_str,
-            "datums": sheet_datums if cat == "Orientation / Angle" and sheet_datums else [],
-            "diameter_zone": cls_l == "diameter_dim",
-            "inspection": inst_str,
-        })
-
-    # Also ensure surface finish & explicitly toleranced ExtractedDimensions appear even if Stage 1-5 state absent
-    if notes_info.get("surface_finish"):
-        sf_raw = str(notes_info["surface_finish"]).strip()
-        if sf_raw and sf_raw.lower() not in seen_raw:
-            seen_raw.add(sf_raw.lower())
-            m_ra = re.search(r"(\d+(?:\.\d+)?)", sf_raw)
-            val_f = float(m_ra.group(1)) if m_ra else None
-            controls.append({
-                "raw": sf_raw,
-                "is_non_gdt_symbol": True,
-                "control_key": "surface_finish",
-                "name": "Surface Roughness",
-                "symbol": "√",
-                "category": "Surface Texture",
-                "tolerance": val_f,
-                "ra_um": val_f,
-                "tolerance_zone_str": sf_raw,
-                "modifier": "MAX",
-                "datums": [],
-                "inspection": "Surface Profilometer / Roughness Tester",
-            })
-
-    for d in proj.dimensions:
-        orig_raw = str(d.original_value_str or d.original_text or "").strip()
-        if not orig_raw or orig_raw.lower() in seen_raw:
-            continue
-        if not any(sym in orig_raw for sym in ("Ø", "±", "+", "R", "°", "M")):
-            continue
-        seen_raw.add(orig_raw.lower())
-        band_mm = _tol_band_in_mm(d.dimension_value, None, None, d.unit or "mm")
-        m_pm = re.search(r"±\s*(\d+(?:\.\d+)?)", orig_raw)
-        m_as = re.search(r"\+\s*(\d+(?:\.\d+)?)\s*/\s*-\s*(\d+(?:\.\d+)?)", orig_raw)
-        if m_pm:
-            tol_v = float(m_pm.group(1))
-            band_mm = tol_v * 2.0 * (25.4 if str(d.unit or "").lower() in ("in", "inch") else 1.0)
-            tol_z = f"±{tol_v:g} {d.unit or 'mm'}"
-        elif m_as:
-            tp_v, tm_v = float(m_as.group(1)), float(m_as.group(2))
-            band_mm = (tp_v + tm_v) * (25.4 if str(d.unit or "").lower() in ("in", "inch") else 1.0)
-            tol_z = f"+{tp_v:g} / -{tm_v:g} {d.unit or 'mm'}"
-        else:
-            tol_z = "As Specified"
-        controls.append({
-            "raw": orig_raw,
-            "is_non_gdt_symbol": True,
-            "control_key": "diameter" if "Ø" in orig_raw or "dia" in (d.dimension_name or "").lower() else "linear",
-            "name": d.parameter_description or (d.dimension_name or "Dimension").replace("_", " ").title(),
-            "symbol": "Ø" if "Ø" in orig_raw else "↔",
-            "category": "Size / Hole" if "Ø" in orig_raw else "Linear Size",
-            "tolerance": round(band_mm / 2.0, 4) if band_mm is not None else None,
-            "tol_band_mm": band_mm,
-            "tolerance_zone_str": tol_z,
-            "modifier": "As Specified",
-            "datums": [],
-            "inspection": recommend_instrument(feature_name=f"{d.dimension_name or ''} {orig_raw}", tolerance_mm=band_mm),
-        })
+        c_clean = dict(c)
+        c_clean["control_key"] = ckey
+        c_clean["name"] = meta["name"]
+        c_clean["symbol"] = meta["symbol"]
+        c_clean["category"] = meta["category"]
+        controls.append(c_clean)
 
     return controls
 
 
 def sync_project_gdt_feasibility(db: Session, proj: DrawingProject) -> list[dict[str, Any]]:
-    """Sync & evaluate GD&T and detected symbol/measurement characteristics against realistic capabilities."""
+    """Sync & evaluate ONLY genuine GD&T Feature Control Frames against realistic capabilities.
+
+    Purges any legacy non-GD&T rows (linear, diameter/size, radius, chamfer, thread, surface finish)
+    and universally links each GD&T record with its corresponding DrawingParameter row.
+    """
     analysis = _loads(proj.analysis_json, {})
     notes_info = analysis.get("notes_info") or {}
     insp = _load_inspection_state(proj.id) or {}
@@ -818,102 +874,180 @@ def sync_project_gdt_feasibility(db: Session, proj: DrawingProject) -> list[dict
     controls = _collect_real_gdt_controls(proj)
     existing = db.query(GdtFeasibilityRecord).filter(GdtFeasibilityRecord.drawing_id == proj.id).all()
     by_key = {r.characteristic_key: r for r in existing}
+    by_insp_id: dict[str, GdtFeasibilityRecord] = {}
+    for r in existing:
+        r_int = _loads(r.interpreted_value, {})
+        ri = str(r_int.get("inspection_row_id") or "")
+        if ri:
+            by_insp_id[ri] = r
+
+    param_rows = db.query(DrawingParameter).filter(DrawingParameter.drawing_id == proj.id).all()
+    params_by_insp = {str(p.inspection_row_id): p for p in param_rows if p.inspection_row_id}
+    params_by_pkey = {str(p.parameter_key): p for p in param_rows if p.parameter_key}
+    params_by_spec = {str(p.original_value or "").strip().lower(): p for p in param_rows if p.original_value}
 
     records: list[GdtFeasibilityRecord] = []
-    seen_keys: set[str] = set()
+    seen_ids: set[str] = set()
     for idx, ctrl in enumerate(controls, 1):
-        raw = str(ctrl.get("raw") or ctrl.get("original_value") or f"{ctrl.get('name', 'gdt')}_{idx}").strip()
-        ckey = f"{ctrl.get('control_key', 'gdt')}:{re.sub(r'[^A-Za-z0-9_.+-]+', '_', raw)[:60]}"
-        if ckey in seen_keys:
+        ckey_norm = normalize_gdt_control_key(ctrl.get("control_key"))
+        if ckey_norm not in VALID_GDT_CONTROL_KEYS:
             continue
-        seen_keys.add(ckey)
+        meta = GDT_SYMBOLS[ckey_norm]
+        raw = str(ctrl.get("raw") or ctrl.get("original_value") or f"{meta['name']}_{idx}").strip()
+        if not is_valid_gdt_control(
+            control_key=ckey_norm,
+            category=meta["category"],
+            symbol=meta["symbol"],
+            raw=raw,
+        ):
+            continue
 
-        if ctrl.get("is_non_gdt_symbol"):
-            eval_res = _evaluate_non_gdt_symbol_control(ctrl, material_name=mat, geom_type=geom_type)
-            tol_zone = str(ctrl.get("tolerance_zone_str") or "Unspecified")
-        else:
-            eval_res = evaluate_gdt_characteristic_feasibility(
-                ctrl,
-                material_name=mat,
-                geom_type=geom_type,
-                part_envelope_mm=env_max,
-                has_machine_records=True,
-            )
-            tol = ctrl.get("tolerance")
-            dia_prefix = "Ø" if ctrl.get("diameter_zone") else ""
-            tol_zone = f"{dia_prefix}{tol:g} mm" if tol is not None else "Unspecified"
+        insp_rid = str(ctrl.get("inspection_row_id") or "")
+        ckey = f"{ckey_norm}:{re.sub(r'[^A-Za-z0-9_.+-]+', '_', raw)[:60]}"
 
+        eval_res = evaluate_gdt_characteristic_feasibility(
+            {**ctrl, "control_key": ckey_norm, "category": meta["category"], "name": meta["name"]},
+            material_name=mat,
+            geom_type=geom_type,
+            part_envelope_mm=env_max,
+            has_machine_records=True,
+        )
         tol = ctrl.get("tolerance")
-        rec = by_key.get(ckey)
+        dia_prefix = "Ø" if ctrl.get("diameter_zone") else ""
+        tol_zone = f"{dia_prefix}{tol:g} mm" if tol is not None else "Unspecified"
+
+        linked_param = (
+            (params_by_insp.get(insp_rid) if insp_rid else None)
+            or (params_by_pkey.get(str(ctrl.get("parameter_key") or "")) if ctrl.get("parameter_key") else None)
+            or params_by_spec.get(raw.lower())
+        )
+
+        rec = by_key.get(ckey) or (by_insp_id.get(insp_rid) if insp_rid else None)
+        if rec is not None and rec.id in seen_ids:
+            continue
+
+        interp_payload: dict[str, Any] = {
+            "tolerance": tol,
+            "modifier": str(ctrl.get("modifier") or "RFS"),
+            "datums": list(ctrl.get("datums") or []),
+            "inspection_row_id": insp_rid,
+            "linked_param_id": linked_param.id if linked_param else "",
+        }
+
         if rec is None:
+            init_eng_status = linked_param.manufacturing_feasibility if linked_param else "Pending Verification"
+            init_eng_comments = linked_param.manufacturing_comments if linked_param else ""
+            custom_inst = (linked_param.measurement_system or "").strip() if linked_param else ""
+            custom_proc = (linked_param.manufacturing_process or "").strip() if linked_param else ""
+            if custom_inst:
+                interp_payload["custom_inspection_instrument"] = custom_inst
+            if custom_proc:
+                interp_payload["custom_recommended_process"] = custom_proc
             rec = GdtFeasibilityRecord(
                 id=uuid.uuid4().hex[:16],
                 drawing_id=proj.id,
                 characteristic_key=ckey,
-                category=str(ctrl.get("category") or "Location"),
-                symbol=str(ctrl.get("symbol") or "⌖"),
-                control_name=str(ctrl.get("name") or "Position"),
+                category=meta["category"],
+                symbol=meta["symbol"],
+                control_name=meta["name"],
                 original_value=raw[:255],
-                interpreted_value=json.dumps({"tolerance": tol, "modifier": ctrl.get("modifier", "RFS"), "datums": ctrl.get("datums") or []}),
+                interpreted_value=json.dumps(interp_payload, default=str),
                 tolerance_zone=tol_zone,
                 modifier=str(ctrl.get("modifier") or "RFS"),
                 datums_json=json.dumps(ctrl.get("datums") or []),
-                inspection_instrument=eval_res["inspection_instrument"][:200],
-                recommended_process=eval_res["recommended_process"][:200],
+                inspection_instrument=(custom_inst or eval_res["inspection_instrument"])[:200],
+                recommended_process=(custom_proc or eval_res["recommended_process"])[:200],
                 machine_capability=eval_res["machine_capability"][:200],
                 tooling_fixture_notes=eval_res["tooling_fixture_notes"],
                 system_achievable=eval_res["system_achievable"],
                 system_reason=eval_res["system_reason"],
-                engineer_achievable="Pending Verification",
-                engineer_comments="",
+                engineer_achievable=init_eng_status,
+                engineer_comments=init_eng_comments,
             )
             db.add(rec)
             by_key[ckey] = rec
+            if insp_rid:
+                by_insp_id[insp_rid] = rec
         else:
-            # Refresh all 9 automated system columns while NEVER overwriting original_value or engineer_achievable/comments!
-            rec.category = str(ctrl.get("category") or rec.category)
-            rec.symbol = str(ctrl.get("symbol") or rec.symbol)
-            rec.control_name = str(ctrl.get("name") or rec.control_name)
+            old_interp = _loads(rec.interpreted_value, {})
+            custom_inst = str(
+                (linked_param.measurement_system or "").strip()
+                if (linked_param and (linked_param.measurement_system or "").strip())
+                else (old_interp.get("custom_inspection_instrument") or "")
+            ).strip()
+            custom_proc = str(
+                (linked_param.manufacturing_process or "").strip()
+                if (linked_param and (linked_param.manufacturing_process or "").strip())
+                else (old_interp.get("custom_recommended_process") or "")
+            ).strip()
+            if custom_inst:
+                interp_payload["custom_inspection_instrument"] = custom_inst
+            if custom_proc:
+                interp_payload["custom_recommended_process"] = custom_proc
+
+            rec.characteristic_key = ckey
+            rec.category = meta["category"]
+            rec.symbol = meta["symbol"]
+            rec.control_name = meta["name"]
+            if insp_rid:
+                rec.original_value = raw[:255]
+            rec.interpreted_value = json.dumps(interp_payload, default=str)
             rec.tolerance_zone = tol_zone
             rec.modifier = str(ctrl.get("modifier") or rec.modifier)
             rec.datums_json = json.dumps(ctrl.get("datums") or [])
-            rec.inspection_instrument = eval_res["inspection_instrument"][:200]
-            rec.recommended_process = eval_res["recommended_process"][:200]
+            rec.inspection_instrument = (custom_inst or eval_res["inspection_instrument"])[:200]
+            rec.recommended_process = (custom_proc or eval_res["recommended_process"])[:200]
             rec.machine_capability = eval_res["machine_capability"][:200]
             rec.tooling_fixture_notes = eval_res["tooling_fixture_notes"]
             rec.system_achievable = eval_res["system_achievable"]
             rec.system_reason = eval_res["system_reason"]
+        seen_ids.add(rec.id)
         records.append(rec)
 
-    # Preserve custom/engineer-reviewed rows; prune stale unreviewed auto-rows from older runs
-    for k, rec in list(by_key.items()):
-        if k not in seen_keys:
-            if k.startswith("custom:") or rec.engineer_achievable != "Pending Verification" or bool((rec.engineer_comments or "").strip()):
-                records.append(rec)
-            else:
-                db.delete(rec)
+    # Purge ALL non-GD&T legacy records and stale removed auto-rows; keep valid custom GD&T callouts
+    for rec in existing:
+        if rec.id in seen_ids:
+            continue
+        ck = str(rec.characteristic_key or "")
+        prefix = ck.split(":", 1)[0] if ":" in ck else ""
+        is_valid_custom = (
+            ck.startswith("custom:")
+            and parse_feature_control_frame(rec.original_value or "") is not None
+            and is_valid_gdt_control(
+                category=rec.category,
+                symbol=rec.symbol,
+                raw=rec.original_value,
+            )
+        )
+        if is_valid_custom:
+            records.append(rec)
+        else:
+            db.delete(rec)
 
     db.commit()
     return [_gdt_record_dict(r) for r in records]
 
 
 def add_and_evaluate_gdt_characteristic(db: Session, proj: DrawingProject, raw_text: str) -> dict[str, Any]:
-    """Parse, evaluate and persist a user-added GD&T characteristic string."""
+    """Strictly validate, evaluate and persist a user-added GD&T Feature Control Frame.
+
+    Rejects non-GD&T symbols/dimensions (linear, diameter/size, radius, chamfer, thread, surface roughness).
+    """
     raw = str(raw_text or "").strip()
     if not raw:
         raise ValueError("GD&T Feature Control Frame text is required")
-    parsed = parse_feature_control_frame(raw) or {
-        "raw": raw,
-        "control_key": "custom",
-        "name": raw[:40],
-        "symbol": "⌖",
-        "category": "Location",
-        "tolerance": None,
-        "modifier": "RFS",
-        "datums": [],
-        "diameter_zone": "Ø" in raw,
-    }
-    ckey = f"custom:{re.sub(r'[^A-Za-z0-9_.+-]+', '_', raw)[:60]}"
+    parsed = parse_feature_control_frame(raw)
+    if not parsed or not is_valid_gdt_control(
+        control_key=parsed.get("control_key"),
+        category=parsed.get("category"),
+        symbol=parsed.get("symbol"),
+        raw=raw,
+    ):
+        raise ValueError(GDT_ONLY_ERROR_MSG)
+
+    ckey_norm = normalize_gdt_control_key(parsed.get("control_key"))
+    meta = GDT_SYMBOLS[ckey_norm]
+    ckey = f"custom:{ckey_norm}:{re.sub(r'[^A-Za-z0-9_.+-]+', '_', raw)[:50]}"
     existing = (
         db.query(GdtFeasibilityRecord)
         .filter(GdtFeasibilityRecord.drawing_id == proj.id, GdtFeasibilityRecord.characteristic_key == ckey)
@@ -922,7 +1056,11 @@ def add_and_evaluate_gdt_characteristic(db: Session, proj: DrawingProject, raw_t
     analysis = _loads(proj.analysis_json, {})
     mat = str((analysis.get("notes_info") or {}).get("material") or "")
     geom_type = str((analysis.get("intelligence") or {}).get("geometry_classification", {}).get("part_geometry_type") or "prismatic_milled")
-    ev = evaluate_gdt_characteristic_feasibility(parsed, material_name=mat, geom_type=geom_type)
+    ev = evaluate_gdt_characteristic_feasibility(
+        {**parsed, "control_key": ckey_norm, "category": meta["category"], "name": meta["name"]},
+        material_name=mat,
+        geom_type=geom_type,
+    )
     tol = parsed.get("tolerance")
     dia_prefix = "Ø" if parsed.get("diameter_zone") else ""
     tol_zone = f"{dia_prefix}{tol:g} mm" if tol is not None else "Verification Required"
@@ -931,9 +1069,9 @@ def add_and_evaluate_gdt_characteristic(db: Session, proj: DrawingProject, raw_t
             id=uuid.uuid4().hex[:16],
             drawing_id=proj.id,
             characteristic_key=ckey,
-            category=str(parsed.get("category") or "Location"),
-            symbol=str(parsed.get("symbol") or "⌖"),
-            control_name=str(parsed.get("name") or raw),
+            category=meta["category"],
+            symbol=meta["symbol"],
+            control_name=meta["name"],
             original_value=raw[:255],
             interpreted_value=json.dumps({"tolerance": tol, "modifier": parsed.get("modifier", "RFS"), "datums": parsed.get("datums") or []}),
             tolerance_zone=tol_zone,
@@ -950,6 +1088,7 @@ def add_and_evaluate_gdt_characteristic(db: Session, proj: DrawingProject, raw_t
         )
         db.add(rec)
         db.commit()
+        _refresh_egf01_if_exists(db, proj)
         return _gdt_record_dict(rec)
     return _gdt_record_dict(existing)
 
@@ -959,9 +1098,11 @@ def update_gdt_feasibility_decisions(
     proj: DrawingProject,
     decisions: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    """Save Engineer's Yes/No/Pending selection and comments per GD&T characteristic."""
+    """Save Engineer's Yes/No/Pending selection, comments & instrument per GD&T characteristic,
+    and universally propagate those decisions to Manufacturing Feasibility, TFC, Statistics, and EG-F-01."""
     sync_project_gdt_feasibility(db, proj)
     rows = db.query(GdtFeasibilityRecord).filter(GdtFeasibilityRecord.drawing_id == proj.id).all()
+    param_rows = db.query(DrawingParameter).filter(DrawingParameter.drawing_id == proj.id).all()
     by_id = {r.id: r for r in rows}
     by_key = {r.characteristic_key: r for r in rows}
     now = dt.datetime.utcnow()
@@ -970,15 +1111,37 @@ def update_gdt_feasibility_decisions(
         rec = by_id.get(str(d.get("id") or "")) or by_key.get(str(d.get("characteristic_key") or ""))
         if not rec:
             continue
-        # Only update engineer decision & comments; never overwrite original_value or system assessment!
         if "engineer_achievable" in d or "achievable" in d:
             rec.engineer_achievable = _norm_status(d.get("engineer_achievable", d.get("achievable")))
         if "engineer_comments" in d or "comments" in d:
             rec.engineer_comments = str(d.get("engineer_comments", d.get("comments")) or "")
+        inst_edited = False
+        new_inst = ""
+        if "inspection_instrument" in d and d["inspection_instrument"] is not None:
+            inst_edited = True
+            new_inst = str(d["inspection_instrument"]).strip()[:200]
+            interp = _loads(rec.interpreted_value, {})
+            interp["custom_inspection_instrument"] = new_inst
+            rec.interpreted_value = json.dumps(interp, default=str)
+            if new_inst:
+                rec.inspection_instrument = new_inst
         rec.updated_at = now
 
+        # Universal two-way sync -> linked DrawingParameter (Manufacturing Feasibility Study, IWS, Metrology)
+        linked_param = _find_matching_param_for_gdt(param_rows, rec)
+        if linked_param is not None:
+            if "engineer_achievable" in d or "achievable" in d:
+                linked_param.manufacturing_feasibility = rec.engineer_achievable
+            if "engineer_comments" in d or "comments" in d:
+                linked_param.manufacturing_comments = rec.engineer_comments
+            if inst_edited:
+                linked_param.measurement_system = new_inst
+            linked_param.updated_at = now
+
     db.commit()
-    return sync_project_gdt_feasibility(db, proj)
+    out = sync_project_gdt_feasibility(db, proj)
+    _refresh_egf01_if_exists(db, proj)
+    return out
 
 
 def get_or_init_tfc(db: Session, proj: DrawingProject) -> dict[str, Any]:
@@ -1005,6 +1168,29 @@ def get_or_init_tfc(db: Session, proj: DrawingProject) -> dict[str, Any]:
 
     has_3d = bool((proj.models and len(proj.models) > 0) or ((stage3d or {}).get("build3d") or {}).get("ok"))
     has_mat = bool(notes_info.get("material"))
+
+    notes_blob = " ".join(
+        [
+            str(notes_info.get("material") or ""),
+            str(notes_info.get("surface_finish") or ""),
+            str(notes_info.get("tolerance_standard") or ""),
+            " ".join(str(n) for n in (analysis.get("notes") or [])),
+            " ".join(str(t) for t in (analysis.get("ocr_text_found") or [])),
+        ]
+    ).lower()
+    has_plating_note = bool(
+        re.search(
+            r"\b(plat(?:ing|ed)|zinc|nickel|chrome|chromium|anodiz\w*|phosphat\w*|black\s*oxide|passivat\w*|coat(?:ing|ed)|galvaniz\w*|chromate|cadmium|tin\s*plat|surface\s*treatment)\b",
+            notes_blob,
+        )
+    )
+    has_corrosion_note = bool(
+        re.search(r"\b(corrosion|salt\s*spray|nss|astm\s*b117|iso\s*9227|red\s*rust|white\s*rust)\b", notes_blob)
+    )
+    has_heat_treat_note = bool(
+        re.search(r"\b(heat\s*treat\w*|harden\w*|case\s*depth|carburiz\w*|nitrid\w*|hrc|hv\s*\d|temper\w*|quench\w*|hydrogen\s*embrittle\w*)\b", notes_blob)
+    )
+    sf_param_count = sum(1 for p in params if p.get("category") == "surface_finish")
 
     checklist_specs = [
         (
@@ -1055,14 +1241,158 @@ def get_or_init_tfc(db: Session, proj: DrawingProject) -> dict[str, Any]:
         (
             "material_readiness",
             "7. Raw Material Specification & Sourcing Availability",
-            "Alloy grade, mechanical properties, and stock allowance verified.",
+            "Drawing material specification, alloy grade, mechanical properties, and stock allowance verified to be achievable without revisions.",
             "Yes" if has_mat else "Verification Required",
             f"Material: {notes_info['material']}" if has_mat else "Drawing material note missing — verify specification with client.",
+        ),
+        (
+            "plating_surface_treatment",
+            "8. Plating & Surface Treatment Specification Compliance",
+            "Drawing plating, coating, and surface treatment specifications reviewed and confirmed achievable without revisions.",
+            "Verification Required",
+            (
+                "Plating / coating callout detected in drawing notes — verify process capability and supplier compliance."
+                if has_plating_note
+                else "No plating/coating callout detected automatically — confirm against drawing notes if applicable."
+            ),
+        ),
+        (
+            "corrosion_testing_plan",
+            "9. Corrosion Performance & Validation Testing Plan",
+            "Associated corrosion performance requirements (e.g., salt spray / resistance hours) identified with a defined testing and validation plan.",
+            "Verification Required",
+            (
+                "Corrosion / salt-spray requirement referenced in drawing notes — document testing plan and lab schedule."
+                if has_corrosion_note
+                else "Verify whether plating/coating carries corrosion performance criteria and record test plan if required."
+            ),
+        ),
+        (
+            "lessons_learned_8d",
+            "10. Lessons Learned (8D) & Problem-Solving Methodology",
+            "Open and closed 8D reports on similar parts reviewed and a formal structured problem-solving methodology (8D / CAPA) confirmed in place.",
+            "Verification Required",
+            "Confirm review of historical 8D records for similar parts and active structured problem-solving process.",
+        ),
+        (
+            "functional_surface_roughness",
+            "11. Part Function & Critical Surface Roughness Review",
+            "End-use part function understood; functional, mating, and frictional zones reviewed to confirm critical surface roughness (Ra/Rz) controls.",
+            "Verification Required",
+            (
+                f"{sf_param_count} surface finish specification(s) extracted — review functional and frictional areas for critical roughness."
+                if sf_param_count > 0
+                else "Confirm part end-use function and identify functional/frictional surfaces with critical roughness requirements."
+            ),
+        ),
+        (
+            "rust_protection_packaging",
+            "12. Press-Fit Rust Protection & Packaging Controls",
+            "Press-fit and sensitive mating surfaces kept free of oil-based rust preventatives, with corrosion protection ensured via proper packaging.",
+            "Verification Required",
+            "Verify oil-free handling for press-fit zones and confirm VCI / protective packaging method.",
+        ),
+        (
+            "hydrogen_embrittlement_controls",
+            "13. Hydrogen Embrittlement Risk & Preventive Controls",
+            "Potential hydrogen embrittlement risks (e.g., plated or acid-cleaned hardened parts) evaluated with baking, inspection, and process controls defined.",
+            "Verification Required",
+            (
+                "Heat-treatment / hardness or plating references detected — verify de-embrittlement baking and inspection controls."
+                if (has_heat_treat_note or has_plating_note)
+                else "Assess hydrogen embrittlement applicability and document preventive controls if high-strength/plated."
+            ),
+        ),
+        (
+            "product_definition_completeness",
+            "14. Product Definition & Application Requirements Completeness",
+            "Product specifications, customer standards, and application requirements are adequately defined to allow a complete feasibility evaluation.",
+            "Verification Required",
+            "Confirm customer application context, special characteristics, and engineering notes are fully specified.",
+        ),
+        (
+            "engineering_performance_specs",
+            "15. Engineering Performance Specifications Compliance",
+            "All written engineering performance, mechanical, durability, and functional specifications can be met as defined without deviation.",
+            "Verification Required",
+            "Verify mechanical, hardness, load, and functional performance specifications against production capability.",
+        ),
+        (
+            "process_capability_cpk",
+            "16. Process Capability (Cpk) Target Achievability",
+            "Manufacturing processes can consistently produce the part meeting all required Cpk process capability targets.",
+            "Verification Required",
+            "Confirm process capability studies and machine precision can sustain required Cpk targets on critical features.",
+        ),
+        (
+            "production_capacity",
+            "17. Production Capacity & Resource Adequacy",
+            "Adequate machine hours, shift availability, inspection resources, and workforce confirmed to meet projected production volumes.",
+            "Verification Required",
+            "Verify equipment utilization, cycle time, and shift capacity against customer volume forecast.",
+        ),
+        (
+            "material_handling_efficiency",
+            "18. Material Handling & Part Flow Efficiency",
+            "Part geometry and design support safe, damage-free, and efficient in-process material handling, transfer, and storage techniques.",
+            "Verification Required",
+            "Review part geometry, weight, and sensitive surfaces for efficient dunnage and shop-floor handling.",
+        ),
+        (
+            "capital_equipment_cost",
+            "19. Capital Equipment Cost Feasibility",
+            "Product can be manufactured using existing or planned machinery without incurring unusual capital equipment costs.",
+            "Verification Required",
+            "Confirm no unplanned or unusual capital machinery investment is required for production.",
+        ),
+        (
+            "tooling_cost_feasibility",
+            "20. Unusual Tooling & Fixture Cost Feasibility",
+            "Required cutting tools, inspection gauges, and workholding fixtures can be provided without incurring unusual tooling costs.",
+            "Verification Required",
+            "Verify special cutting tool, custom gauge, and fixture expenses remain within standard tooling budget.",
+        ),
+        (
+            "alternative_mfg_methods_cost",
+            "21. Alternative Manufacturing Method Cost Feasibility",
+            "Product can be produced through standard manufacturing routes without incurring unusual costs for alternative manufacturing methods.",
+            "Verification Required",
+            "Confirm standard machining/process routing suffices without costly alternative or specialized methods.",
+        ),
+        (
+            "spc_requirement",
+            "22. Statistical Process Control (SPC) Requirement",
+            "Customer and internal Statistical Process Control (SPC) monitoring requirements identified for this product.",
+            "Verification Required",
+            "Confirm whether customer quality requirements or control plans mandate SPC charting for this product.",
+        ),
+        (
+            "spc_similar_products",
+            "23. SPC Implementation on Similar Products",
+            "Active use of Statistical Process Control (SPC) on comparable products or manufacturing lines verified.",
+            "Verification Required",
+            "Verify whether SPC monitoring is currently deployed on similar part families or production lines.",
+        ),
+        (
+            "spc_process_stability",
+            "24. Process Stability & Statistical Control (Similar Products)",
+            "Where SPC is used on similar products, control charts verify that manufacturing processes are in statistical control and stable.",
+            "Verification Required",
+            "Review active SPC control charts on comparable products to confirm process stability and absence of special causes.",
+        ),
+        (
+            "spc_cpk_threshold",
+            "25. Historical Process Capability Benchmark (Cpk > 1.33)",
+            "Where SPC is applied on similar products, demonstrated process capability indices achieve Cpk greater than 1.33.",
+            "Verification Required",
+            "Verify historical SPC capability data on similar products demonstrates Cpk > 1.33.",
         ),
     ]
 
     existing = db.query(TfcDecisionRecord).filter(TfcDecisionRecord.drawing_id == proj.id).all()
     by_key = {r.item_key: r for r in existing}
+    existing_sign_off = existing[0].sign_off_status if existing else "Pending Verification"
+    existing_signed_by = existing[0].signed_by if existing else ""
     recs: list[TfcDecisionRecord] = []
     for k, title, criteria, sys_st, sys_reason in checklist_specs:
         rec = by_key.get(k)
@@ -1077,8 +1407,8 @@ def get_or_init_tfc(db: Session, proj: DrawingProject) -> dict[str, Any]:
                 system_reason=sys_reason,
                 feasibility_status="Pending Verification",
                 engineer_comments="",
-                sign_off_status="Pending Verification",
-                signed_by="",
+                sign_off_status=existing_sign_off,
+                signed_by=existing_signed_by,
             )
             db.add(rec)
             by_key[k] = rec

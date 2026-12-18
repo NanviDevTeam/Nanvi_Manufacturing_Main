@@ -529,6 +529,25 @@ def _detect_title_block(
                     expanded = cand_u
         best_box = expanded
         best_tokens = [t for t in tokens if _pt_in_bbox(*_bbox_center(t["bbox"]), best_box, pad=6)]
+        # Trim empty/callout-only left overhang when a leader line extends the ruled table box far left of actual title-block text
+        if best_box[2] > int(0.38 * W) and best_tokens:
+            tb_kw_toks = [
+                t for t in best_tokens
+                if any(kw in str(t.get("text", "")).upper() for kw in _TITLE_BLOCK_KEYWORDS)
+                or (
+                    len(re.findall(r"[A-Za-z]", str(t.get("text", "")))) >= 4
+                    and not re.match(r"^(?:DETAIL|SECTION|SCALE|VIEW|SEE)\b", str(t.get("text", "")).strip(), re.I)
+                )
+            ]
+            if tb_kw_toks:
+                min_kw_x = min(int(t["bbox"][0]) for t in tb_kw_toks)
+                left_pad = max(26, int(0.014 * W))
+                if min_kw_x - best_box[0] > max(110, int(0.055 * W)):
+                    # Verify no multi-word title-block text sits in the overhang strip
+                    overhang_x1 = min_kw_x - left_pad
+                    new_x0 = max(best_box[0], overhang_x1)
+                    best_box = [new_x0, best_box[1], max(1, (best_box[0] + best_box[2]) - new_x0), best_box[3]]
+                    best_tokens = [t for t in tokens if _pt_in_bbox(*_bbox_center(t["bbox"]), best_box, pad=6)]
 
     # Fallback for borderless drawings: cluster lines in bottom margin band or distinctly title-block fields
     # (never grab middle-sheet NOTES blocks that happen to contain MATERIAL/FINISH/TOLERANCE/WEIGHT)
@@ -2373,10 +2392,10 @@ def _extract_title_block_metadata(
     # 9. General Tolerance (passed to Stage 1 parser; capture XX=/XXX=/XXXX=/ANGLES= and clean ISO/PLACE clauses)
     gen_tol_clauses: list[str] = []
     _tol_clause_rx = re.compile(
-        r"(?:\bPLACE\b|ISO\s*2768|TOLERANZKLASSE|(?:\.?X+|X+\.X+)\s*[=:±]\s*[±+\-]?\s*\.?\d+|\bX{2,5}\s*[=:±]|\bANGLES?\s*[=:±]|\bANGLE\s*±|\bFRACTIONS?\s*=|UNLESS\s+OTHERWISE\s+SPECIF[I1]ED[^\n]{0,80}(?:ISO|2768|DIN|ASME|DECIMAL|TOLERANCE|PER\b))",
+        r"(?:\bPLACE\b|[I1l|][S5][O0]\s*2768|TOLERANZKLASSE|(?:\.?X+|X+\.X+)\s*[=:±]\s*[±+\-]?\s*\.?\d+|\bX{2,5}\s*[=:±]|\bANGLES?\s*[=:±#]|\bANGLE\s*[±#]|\bFRACTIONS?\s*=|UNLESS\s+OTHERWISE\s+SPEC[I1]F[I1]ED[^\n]{0,80}(?:[I1l|][S5][O0]|2768|DIN|ASME|DECIMAL|TOLERANCE|PER\b))",
         re.I,
     )
-    _iso_missing_cls_rx = re.compile(r"\bISO\s*2768\s*[-–—:/\s]*$", re.I)
+    _iso_missing_cls_rx = re.compile(r"\b[I1l|][S5][O0]\s*2768\s*[-–—:/\s]*$", re.I)
     _iso_cls_tok_rx = re.compile(r"^[-–—:/\s]*([fmcvFMCV](?:[hkltHKLT])?)$")
     search_toks = list(tb_tokens)
     if all_tokens:
@@ -2439,8 +2458,8 @@ def _extract_title_block_metadata(
                     chosen_cls = below_cands[0][1]
                 if chosen_cls:
                     cand_clause = f"{t.strip()}{chosen_cls}" if t.strip().endswith("-") else f"{t.strip()}-{chosen_cls}"
-            # Pair stacked/adjacent decimal-place or angle headers ("0 PLACE", "1 PLACE", "2 PLACE", "ANGLE") with nearby "± <val>"
-            if re.search(r"\b(?:PLACE|ANGLE)\b", cand_clause, re.I) and "±" not in cand_clause and isinstance(ln_obj.get("bbox"), (list, tuple)) and len(ln_obj["bbox"]) >= 4:
+            # Pair stacked/adjacent decimal-place or angle headers ("0 PLACE", "1 PLACE", "2 PLACE", "ANGLE") with nearby "± <val>" or Pro/E "# <val>"
+            if re.search(r"\b(?:PLACE|ANGLE)\b", cand_clause, re.I) and "±" not in cand_clause and "#" not in cand_clause and isinstance(ln_obj.get("bbox"), (list, tuple)) and len(ln_obj["bbox"]) >= 4:
                 ax_p, ay_p, aw_p, ah_p = [float(v) for v in ln_obj["bbox"][:4]]
                 acy_p = ay_p + ah_p / 2.0
                 if re.fullmatch(r"PLACE", cand_clause.strip(), re.I):
@@ -2453,37 +2472,128 @@ def _extract_title_block_metadata(
                     if left_digs:
                         cand_clause = f"{str(left_digs[0]['text']).strip()} {cand_clause.strip()}"
                 tol_cands: list[tuple[float, str]] = []
-                for tk in search_toks:
+                # Search both single tokens and merged title-block lines (handles Pro/E split '#' + '0.5' or '#' + '2' + '$')
+                for tk in list(search_toks) + list(tb_lines):
                     ts = str(tk.get("text", "")).strip()
-                    if not re.match(r"^±\s*\d+(?:[.,]\d+)?\s*°?$", ts):
+                    ts_norm = re.sub(r"\s+", "", ts)
+                    ts_norm = re.sub(r"^#", "±", ts_norm)
+                    ts_norm = re.sub(r"\$$", "°", ts_norm)
+                    if not re.match(r"^±\d+(?:[.,]\d+)?°?$", ts_norm):
                         continue
                     tx, ty, tw, th = [float(v) for v in tk["bbox"][:4]]
                     tcy = ty + th / 2.0
                     tcx = tx + tw / 2.0
                     dy_b = ty - (ay_p + ah_p)
                     dx_r = tx - (ax_p + aw_p)
-                    if -6.0 <= dy_b <= max(46.0, 2.4 * ah_p) and abs(tcx - (ax_p + aw_p / 2.0)) <= max(65.0, 1.2 * aw_p):
-                        tol_cands.append((abs(dy_b) + abs(tx - ax_p), ts))
+                    if -10.0 <= dy_b <= max(46.0, 2.4 * ah_p) and abs(tcx - (ax_p + aw_p / 2.0)) <= max(65.0, 1.35 * aw_p):
+                        tol_cands.append((abs(dy_b) + abs(tx - ax_p), ts_norm))
                     elif abs(tcy - acy_p) <= max(18.0, ah_p) and 0.0 <= dx_r <= 110.0:
-                        tol_cands.append((dx_r, ts))
+                        tol_cands.append((dx_r, ts_norm))
                 if tol_cands:
                     tol_cands.sort(key=lambda pair: pair[0])
                     cand_clause = f"{cand_clause.strip()} {tol_cands[0][1]}"
             gen_tol_clauses.append(cand_clause)
-    # Also scan search_toks for isolated ANGLE header tokens paired with a nearby ±deg token
-    for tk_a in search_toks:
-        if re.fullmatch(r"ANGLE", str(tk_a.get("text", "")).strip(), re.I):
-            ax_a, ay_a, aw_a, ah_a = [float(v) for v in tk_a["bbox"][:4]]
-            for tk_v in search_toks:
-                tv_s = str(tk_v.get("text", "")).strip()
-                if re.match(r"^±\s*\d+(?:[.,]\d+)?\s*°?$", tv_s):
-                    tx_v, ty_v, tw_v, th_v = [float(v) for v in tk_v["bbox"][:4]]
-                    if -6.0 <= (ty_v - (ay_a + ah_a)) <= max(46.0, 2.4 * ah_a) and abs((tx_v + tw_v / 2.0) - (ax_a + aw_a / 2.0)) <= max(65.0, 1.2 * aw_a):
-                        gen_tol_clauses.append(f"ANGLE {tv_s}")
+    # Also scan search_toks directly for column-stacked Pro/E & ASME PLACE / ANGLE headers paired with local ±/# tolerance clusters
+    _local_tol_units: list[dict[str, Any]] = []
+    _sorted_stoks = sorted(
+        [tk for tk in search_toks if isinstance(tk.get("bbox"), (list, tuple)) and len(tk["bbox"]) >= 4],
+        key=lambda t: (t["bbox"][1], t["bbox"][0]),
+    )
+    for ti, tk_v in enumerate(_sorted_stoks):
+        tv_raw = str(tk_v.get("text", "")).strip()
+        tb_v = [float(v) for v in tk_v["bbox"][:4]]
+        if tv_raw in ("#", "±"):
+            # Gather immediately right-adjacent numeric value and optional '$'/'°' on the same row
+            parts_t = ["±"]
+            ux0, uy0, ux1, uy1 = tb_v[0], tb_v[1], tb_v[0] + tb_v[2], tb_v[1] + tb_v[3]
+            tcy_v = uy0 + tb_v[3] / 2.0
+            cur_x1 = ux1
+            for tk_r in _sorted_stoks:
+                if tk_r is tk_v:
+                    continue
+                rb = [float(v) for v in tk_r["bbox"][:4]]
+                rcy = rb[1] + rb[3] / 2.0
+                dx_r = rb[0] - cur_x1
+                if abs(rcy - tcy_v) <= max(10.0, 0.60 * tb_v[3]) and -2.0 <= dx_r <= max(28.0, 1.5 * tb_v[3]):
+                    rt_s = str(tk_r.get("text", "")).strip()
+                    if len(parts_t) == 1 and re.fullmatch(r"\d+(?:[.,]\d+)?°?\$?", rt_s):
+                        parts_t.append(rt_s.replace("$", "°"))
+                        ux1 = max(ux1, rb[0] + rb[2])
+                        uy0, uy1 = min(uy0, rb[1]), max(uy1, rb[1] + rb[3])
+                        cur_x1 = ux1
+                    elif len(parts_t) == 2 and rt_s in ("$", "°"):
+                        parts_t.append("°")
+                        ux1 = max(ux1, rb[0] + rb[2])
+                        uy0, uy1 = min(uy0, rb[1]), max(uy1, rb[1] + rb[3])
+                        cur_x1 = ux1
                         break
+            cand_s = "".join(parts_t)
+            if re.fullmatch(r"±\d+(?:[.,]\d+)?°?", cand_s):
+                _local_tol_units.append({"text": cand_s, "bbox": [ux0, uy0, ux1 - ux0, uy1 - uy0]})
+        else:
+            tv_norm = re.sub(r"\s+", "", tv_raw)
+            tv_norm = re.sub(r"^#", "±", tv_norm)
+            tv_norm = re.sub(r"\$$", "°", tv_norm)
+            if re.fullmatch(r"±\d+(?:[.,]\d+)?°?", tv_norm):
+                _local_tol_units.append({"text": tv_norm, "bbox": tb_v})
+
+    _hdr_place_angle_boxes: list[tuple[float, float, float]] = []
+    for tk_h0 in _sorted_stoks:
+        if re.fullmatch(r"(?:[0-3]\s*)?PLACE|ANGLE", str(tk_h0.get("text", "")).strip(), re.I):
+            hb0 = [float(v) for v in tk_h0["bbox"][:4]]
+            _hdr_place_angle_boxes.append((hb0[0] + hb0[2] / 2.0, hb0[1] + hb0[3] / 2.0, hb0[3]))
+
+    for tk_h in _sorted_stoks:
+        th_raw = str(tk_h.get("text", "")).strip()
+        if not re.fullmatch(r"(?:[0-3]\s*)?PLACE|ANGLE", th_raw, re.I):
+            continue
+        hx, hy, hw, hh = [float(v) for v in tk_h["bbox"][:4]]
+        hcy = hy + hh / 2.0
+        hdr_label = th_raw.upper()
+        if hdr_label == "PLACE":
+            left_digs = [
+                tk for tk in _sorted_stoks
+                if re.fullmatch(r"[0-3]", str(tk.get("text", "")).strip())
+                and abs((tk["bbox"][1] + tk["bbox"][3] / 2.0) - hcy) <= max(12.0, 0.70 * hh)
+                and -4.0 <= (hx - (tk["bbox"][0] + tk["bbox"][2])) <= max(28.0, 1.5 * hh)
+            ]
+            if left_digs:
+                ld = min(left_digs, key=lambda tk: abs(hx - (tk["bbox"][0] + tk["bbox"][2])))
+                hdr_label = f"{str(ld['text']).strip()} PLACE"
+                hx = min(hx, float(ld["bbox"][0]))
+                hw = max(hx + hw, float(tk_h["bbox"][0] + tk_h["bbox"][2])) - hx
+        hcx = hx + hw / 2.0
+        best_tu = None
+        best_tu_sc = 1e9
+        for tu in _local_tol_units:
+            tx_v, ty_v, tw_v, th_v = tu["bbox"]
+            tcx_v = tx_v + tw_v / 2.0
+            tcy_v = ty_v + th_v / 2.0
+            dy_c = tcy_v - hcy
+            dx_c = abs(tcx_v - hcx)
+            if 4.0 <= dy_c <= max(46.0, 2.5 * hh) and dx_c <= max(65.0, 1.45 * hw):
+                # Do not reach vertically past another PLACE/ANGLE header in the same column
+                blocked_by_hdr = any(
+                    abs(oh_cx - hcx) <= max(55.0, 1.2 * hw)
+                    and (hcy + 4.0) < oh_cy < (tcy_v - 4.0)
+                    for oh_cx, oh_cy, _ in _hdr_place_angle_boxes
+                )
+                if blocked_by_hdr:
+                    continue
+                sc_tu = dy_c + 1.5 * dx_c
+                if sc_tu < best_tu_sc:
+                    best_tu_sc = sc_tu
+                    best_tu = tu["text"]
+            elif abs(dy_c) <= max(12.0, 0.65 * hh) and 0.0 <= (tx_v - (hx + hw)) <= 95.0:
+                sc_tu = (tx_v - (hx + hw)) + 2.0 * abs(dy_c)
+                if sc_tu < best_tu_sc:
+                    best_tu_sc = sc_tu
+                    best_tu = tu["text"]
+        if best_tu:
+            gen_tol_clauses.append(f"{hdr_label} {best_tu}")
 
     for s_n in notes_lines:
-        if re.search(r"\b(?:WE[I1]GH[TI]|KGSHECT|KGSMEET|PERMISSIONKG)\b", s_n, re.I) and "TOLER" not in s_n.upper() and "ISO" not in s_n.upper() and "X=" not in s_n.upper():
+        if re.search(r"\b(?:WE[I1]GH[TI]|KGSHECT|KGSMEET|PERMISSIONKG)\b", s_n, re.I) and "TOLER" not in s_n.upper() and "ISO" not in s_n.upper() and "2768" not in s_n and "X=" not in s_n.upper():
             continue
         if _tol_clause_rx.search(s_n):
             gen_tol_clauses.append(s_n)
@@ -2495,7 +2605,7 @@ def _extract_title_block_metadata(
 
     if gen_tol_obj is not None:
         gen_tol_status = "applied"
-    elif gen_tol_text and re.search(r"\b(?:ISO\s*2768|GENERAL\s+TOLERANC)\b", gen_tol_text, re.I):
+    elif gen_tol_text and re.search(r"\b(?:[I1l|][S5][O0]\s*2768|GENERAL\s+TOLERANC)\b", gen_tol_text, re.I):
         gen_tol_status = "class_missing"
     else:
         gen_tol_status = "none"
@@ -3113,6 +3223,7 @@ def _detect_and_classify_views(
         if not raw_boxes:
             continue
         lcx, lcy = _bbox_center(lbox)
+        is_pic_lbl = bool(pictorial_lbl_rx.search(ltxt))
         best_i: int | None = None
         best_dist = float("inf")
         for i, rb in enumerate(raw_boxes):
@@ -3124,6 +3235,14 @@ def _detect_and_classify_views(
             horiz_aligned = (rx - 0.25 * rw) <= lcx <= (rx + 1.25 * rw)
             max_d = max(360.0, 0.28 * max(W, H)) if horiz_aligned else max(220.0, 0.18 * max(W, H))
             score = d + (0.0 if horiz_aligned else 140.0)
+            if is_pic_lbl:
+                # Pictorial titles ("ISOMETRIC VIEW", "EXPLODED VIEW") sit beneath the small pictorial view,
+                # NOT above a large orthographic main view.
+                is_above_lbl = (ry + rh) <= (lbox[1] + max(45, int(0.025 * H)))
+                if not is_above_lbl and (rw * rh) > 0.06 * W * H:
+                    score += 260.0
+                elif is_above_lbl and (rw * rh) <= 0.10 * W * H:
+                    score -= 40.0
             if d <= max_d and score < best_dist:
                 best_dist = score
                 best_i = i
@@ -3134,6 +3253,10 @@ def _detect_and_classify_views(
     # Classify each detected view using attached labels + nearby text labels + geometry line-angle analysis
     views: list[LayoutView] = []
     pad_lbl = max(28, int(0.035 * max(W, H)))
+    _real_dim_tok_rx = re.compile(
+        r"(?:[Ø⌀ø∅±°#]|^[RC]\s*\d+(?:[.,]\d+)?|\d+[.,]\d+|[+-]\s*0?[.,]\d+|\b(?:DRILL|PCD|DEEP|DEPTH|THRU|MAX|MIN|H[5-9]|g[5-8])\b)",
+        re.I,
+    )
 
     for idx_zero, vb in enumerate(raw_boxes):
         idx = idx_zero + 1
@@ -3172,6 +3295,14 @@ def _detect_and_classify_views(
             and re.search(r"\d", str(t["text"]))
             and not re.search(r"\b(?:SCALE|SHEET|REV|DATE|DWG|PART)\b|\d+\s*:\s*\d+", str(t["text"]), re.I)
         )
+        real_dim_tok_count = sum(
+            1 for t in tokens
+            if _pt_in_bbox(*_bbox_center(t["bbox"]), vb, pad=max(24, int(0.025 * max(W, H))))
+            and not any(_pt_in_bbox(*_bbox_center(t["bbox"]), eb, pad=2) for eb in excluded_boxes)
+            and not any(_pt_in_bbox(*_bbox_center(t["bbox"]), ob, pad=4) for j, ob in enumerate(raw_boxes) if j != idx_zero)
+            and bool(_real_dim_tok_rx.search(str(t["text"])))
+            and not re.search(r"\b(?:SCALE|SHEET|REV|DATE|DWG|PART)\b|\d+\s*:\s*\d+", str(t["text"]), re.I)
+        )
 
         view_type = "view"
         label = f"View {idx}"
@@ -3185,11 +3316,12 @@ def _detect_and_classify_views(
         m_iso = re.search(r"\b(ISOMETRIC(?:\s+VIEW)?|ISO\s+VIEW|3D\s+VIEW|PICTORIAL)\b", near_blob)
         is_large_or_multi_view = (vw * vh) > 0.24 * W * H or dim_tok_count >= 2 or bool(m_sec or has_bare_sec or m_det)
 
-        if m_exp and (vw * vh) <= 0.16 * W * H and not bool(m_sec or has_bare_sec or m_det):
+        # Never ignore a dimensioned orthographic view (carrying >= 2 real engineering callouts) as Exploded/Isometric!
+        if m_exp and (vw * vh) <= 0.16 * W * H and real_dim_tok_count < 2 and not bool(m_sec or has_bare_sec or m_det):
             view_type = "isometric"
             label = m_exp.group(1).title()
             ignore = True
-        elif m_iso and not is_large_or_multi_view:
+        elif m_iso and not is_large_or_multi_view and real_dim_tok_count < 2:
             view_type = "isometric"
             label = m_iso.group(1).title()
             ignore = True
@@ -3715,6 +3847,22 @@ def analyze_layout(
             view.ignore_for_inspection = True
             view.ignore_reason = "administrative region"
         elif _SCALE_ONLY_VIEW_RE.fullmatch(view.label) and not _SCALE_VIEW_DIMENSION_RE.search(view_text):
+            # Tighten administrative scale-label view box to just the scale label tokens so it never swallows
+            # an adjacent balloon or leader column sitting far below/beside the scale text.
+            scale_toks_in_v = [
+                token for token in active_tokens
+                if isinstance(token.get("bbox"), (list, tuple))
+                and len(token["bbox"]) >= 4
+                and _pt_in_bbox(*_bbox_center(list(token["bbox"])), view.bbox, pad=2)
+                and re.search(r"^(?:SCALE|1?\s*:\s*\d+|\d+\s*:\s*\d+)$", str(token.get("text") or "").strip(), re.I)
+            ]
+            if scale_toks_in_v:
+                sx0 = min(int(t["bbox"][0]) for t in scale_toks_in_v)
+                sy0 = min(int(t["bbox"][1]) for t in scale_toks_in_v)
+                sx1 = max(int(t["bbox"][0] + t["bbox"][2]) for t in scale_toks_in_v)
+                sy1 = max(int(t["bbox"][1] + t["bbox"][3]) for t in scale_toks_in_v)
+                if (sy1 - sy0) < 0.45 * view.bbox[3]:
+                    view.bbox = [max(0, sx0 - 6), max(0, sy0 - 6), (sx1 - sx0) + 12, (sy1 - sy0) + 12]
             view.ignore_for_inspection = True
             view.ignore_reason = "administrative scale label"
         elif generic_label and _ADMIN_VIEW_TEXT_RE.search(view_text):

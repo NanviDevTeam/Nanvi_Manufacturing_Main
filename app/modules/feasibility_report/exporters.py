@@ -31,6 +31,7 @@ _FILL_GRP = PatternFill("solid", fgColor="E2E8F0")
 _FILL_SUB = PatternFill("solid", fgColor="F1F5F9")
 _FILL_OK = PatternFill("solid", fgColor="DCFCE7")
 _FILL_BAD = PatternFill("solid", fgColor="FEE2E2")
+_FILL_PEND = PatternFill("solid", fgColor="FEF3C7")
 
 
 def _xl_image_fit(img_path, max_w: float, max_h: float) -> XLImage:
@@ -178,13 +179,13 @@ def export_egf01_excel(report: dict[str, Any]) -> bytes:
             row.get("capability", ""),
             row.get("mfg_process", ""),
             row.get("machine_name", ""),
-            row.get("mfg_feasible", "YES"),
+            row.get("mfg_feasible") or "-",
             row.get("mfg_reason", ""),
             row.get("cbf_npd_remarks", ""),
             row.get("instrument", ""),
-            row.get("least_count", "-"),
+            row.get("least_count") or "-",
             row.get("gauge_photo_no", ""),
-            row.get("meas_feasible", "Y"),
+            row.get("meas_feasible") or "-",
             row.get("meas_reason", ""),
             row.get("cbf_quality_remarks", ""),
             row.get("cbf_eng_remarks", ""),
@@ -194,11 +195,11 @@ def export_egf01_excel(report: dict[str, Any]) -> bytes:
             cell.font = f_body
             cell.border = _BORDER
             cell.alignment = _ALIGN_L if c_idx in (3, 4, 14, 15, 16, 20) else _ALIGN_C
-        # Highlight Y/N feasibility cells
-        mfg_ok = str(row.get("mfg_feasible", "")).upper() in ("YES", "Y")
-        meas_ok = str(row.get("meas_feasible", "")).upper() in ("Y", "YES")
-        ws.cell(r_idx, 13).fill = _FILL_OK if mfg_ok else _FILL_BAD
-        ws.cell(r_idx, 19).fill = _FILL_OK if meas_ok else _FILL_BAD
+        # Highlight Y/N/Pending feasibility cells
+        mfg_v = str(row.get("mfg_feasible", "")).strip().upper()
+        meas_v = str(row.get("meas_feasible", "")).strip().upper()
+        ws.cell(r_idx, 13).fill = _FILL_OK if mfg_v in ("YES", "Y") else (_FILL_BAD if mfg_v in ("NO", "N") else _FILL_PEND)
+        ws.cell(r_idx, 19).fill = _FILL_OK if meas_v in ("Y", "YES") else (_FILL_BAD if meas_v in ("N", "NO") else _FILL_PEND)
         r_idx += 1
 
     # Sign-off Footer
@@ -372,21 +373,23 @@ def export_egf01_pdf(report: dict[str, Any]) -> bytes:
             _p(row.get("capability", ""), s_c),
             _p(row.get("mfg_process", ""), s_c),
             _p(row.get("machine_name", ""), s_c),
-            _p(row.get("mfg_feasible", "YES"), s_c),
+            _p(row.get("mfg_feasible") or "-", s_c),
             _p(row.get("mfg_reason", ""), s_l),
             _p(row.get("cbf_npd_remarks", ""), s_c),
             _p(row.get("instrument", ""), s_l),
-            _p(row.get("least_count", "-"), s_c),
+            _p(row.get("least_count") or "-", s_c),
             _p(row.get("gauge_photo_no", ""), s_c),
-            _p(row.get("meas_feasible", "Y"), s_c),
+            _p(row.get("meas_feasible") or "-", s_c),
             _p(row.get("meas_reason", ""), s_l),
             _p(row.get("cbf_quality_remarks", ""), s_c),
             _p(row.get("cbf_eng_remarks", ""), s_c),
         ])
-        mfg_ok = str(row.get("mfg_feasible", "")).upper() in ("YES", "Y")
-        meas_ok = str(row.get("meas_feasible", "")).upper() in ("Y", "YES")
-        cmds.append(("BACKGROUND", (12, r_idx), (12, r_idx), colors.HexColor("#DCFCE7" if mfg_ok else "#FEE2E2")))
-        cmds.append(("BACKGROUND", (18, r_idx), (18, r_idx), colors.HexColor("#DCFCE7" if meas_ok else "#FEE2E2")))
+        mfg_v = str(row.get("mfg_feasible", "")).strip().upper()
+        meas_v = str(row.get("meas_feasible", "")).strip().upper()
+        mfg_bg = "#DCFCE7" if mfg_v in ("YES", "Y") else ("#FEE2E2" if mfg_v in ("NO", "N") else "#FEF3C7")
+        meas_bg = "#DCFCE7" if meas_v in ("Y", "YES") else ("#FEE2E2" if meas_v in ("N", "NO") else "#FEF3C7")
+        cmds.append(("BACKGROUND", (12, r_idx), (12, r_idx), colors.HexColor(mfg_bg)))
+        cmds.append(("BACKGROUND", (18, r_idx), (18, r_idx), colors.HexColor(meas_bg)))
 
     main_tbl = Table(rows_data, colWidths=col_w, repeatRows=5)
     main_tbl.setStyle(TableStyle(cmds))

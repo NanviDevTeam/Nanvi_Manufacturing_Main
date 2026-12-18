@@ -135,46 +135,47 @@ def test_excel_structure_formulas_styling_and_summary_sheet(tmp_path: Path) -> N
                 if cell.value is not None:
                     assert cell.font.name == "Arial"
 
-    # Locate rows by characteristic substring
-    row_by_char = {str(ws.cell(r, 5).value or ""): r for r in range(2, ws.max_row + 1)}
+    # Locate rows by Specification (col 4 = D) substring
+    row_by_char = {str(ws.cell(r, 4).value or ""): r for r in range(2, ws.max_row + 1)}
 
     # Row for 2x Ø17.5 ±0.2 -> inspectable formula row
+    # H=Nominal, I=Tol+, J=Tol-, K=Min, L=Max, M=Suggested method, N=Measured, O=Result
     r_diam = next(r for k, r in row_by_char.items() if "17.5" in k)
-    assert ws[f"G{r_diam}"].value == pytest.approx(17.5)
-    assert ws[f"H{r_diam}"].value == pytest.approx(0.2)
+    assert ws[f"H{r_diam}"].value == pytest.approx(17.5)
     assert ws[f"I{r_diam}"].value == pytest.approx(0.2)
-    assert ws[f"J{r_diam}"].value == f"=G{r_diam}-I{r_diam}"
-    assert ws[f"K{r_diam}"].value == f"=G{r_diam}+H{r_diam}"
-    assert ws[f"M{r_diam}"].value is None
-    assert ws[f"M{r_diam}"].fill.start_color.rgb.endswith("FFF59D")  # Yellow empty Measured
-    assert ws[f"N{r_diam}"].value == f'=IF(M{r_diam}="","",IF(AND(M{r_diam}>=J{r_diam},M{r_diam}<=K{r_diam}),"PASS","FAIL"))'
-    assert ws[f"G{r_diam}"].font.color.rgb.endswith("0000CC")  # Blue extracted input
+    assert ws[f"J{r_diam}"].value == pytest.approx(0.2)
+    assert ws[f"K{r_diam}"].value == f"=H{r_diam}-J{r_diam}"
+    assert ws[f"L{r_diam}"].value == f"=H{r_diam}+I{r_diam}"
+    assert ws[f"N{r_diam}"].value is None
+    assert ws[f"N{r_diam}"].fill.start_color.rgb.endswith("FFF59D")  # Yellow empty Measured
+    assert ws[f"O{r_diam}"].value == f'=IF(N{r_diam}="","",IF(AND(N{r_diam}>=K{r_diam},N{r_diam}<=L{r_diam}),"PASS","FAIL"))'
+    assert ws[f"H{r_diam}"].font.color.rgb.endswith("0000CC")  # Blue extracted input
 
-    # Row for R8 MAX -> Min = G-I (8-8=0), Max = G+H (8+0=8), Result formula
+    # Row for R8 MAX -> Min = H-J (8-8=0), Max = H+I (8+0=8), Result formula
     r_max = next(r for k, r in row_by_char.items() if "R8" in k)
-    assert ws[f"G{r_max}"].value == pytest.approx(8.0)
-    assert ws[f"I{r_max}"].value == pytest.approx(8.0)
-    assert ws[f"J{r_max}"].value == f"=G{r_max}-I{r_max}"
-    assert ws[f"K{r_max}"].value == f"=G{r_max}+H{r_max}"
-    assert ws[f"N{r_max}"].value == f'=IF(M{r_max}="","",IF(AND(M{r_max}>=J{r_max},M{r_max}<=K{r_max}),"PASS","FAIL"))'
+    assert ws[f"H{r_max}"].value == pytest.approx(8.0)
+    assert ws[f"J{r_max}"].value == pytest.approx(8.0)
+    assert ws[f"K{r_max}"].value == f"=H{r_max}-J{r_max}"
+    assert ws[f"L{r_max}"].value == f"=H{r_max}+I{r_max}"
+    assert ws[f"O{r_max}"].value == f'=IF(N{r_max}="","",IF(AND(N{r_max}>=K{r_max},N{r_max}<=L{r_max}),"PASS","FAIL"))'
 
     # Row for "35" -> low-confidence / missing tolerance highlighted (light coral FEE2E2)
     r_low = next(r for k, r in row_by_char.items() if k.strip() == "35")
-    assert ws[f"E{r_low}"].fill.start_color.rgb.endswith("FEE2E2")
-    assert ws[f"M{r_low}"].fill.start_color.rgb.endswith("FFF59D")
+    assert ws[f"D{r_low}"].fill.start_color.rgb.endswith("FEE2E2")
+    assert ws[f"N{r_low}"].fill.start_color.rgb.endswith("FFF59D")
 
-    # Verify grey rows for REF, datum, and notes
-    row_types = {ws.cell(r, 4).value: r for r in range(2, ws.max_row + 1)}
+    # Verify grey rows for REF, datum, and notes (Category is col 3 = C; Serial/Balloon is col 1 = A; Result is col 15 = O)
+    row_types = {ws.cell(r, 3).value: r for r in range(2, ws.max_row + 1)}
     r_ref = row_types["reference"]
-    assert ws.cell(r_ref, 2).value == "REF"
-    assert ws.cell(r_ref, 14).value == "REF"
-    assert ws.cell(r_ref, 5).fill.start_color.rgb.endswith("E5E7EB")
+    assert ws.cell(r_ref, 1).value == "REF"
+    assert ws.cell(r_ref, 15).value == "REF"
+    assert ws.cell(r_ref, 4).fill.start_color.rgb.endswith("E5E7EB")
 
     r_dat = row_types["datum"]
-    assert ws.cell(r_dat, 5).fill.start_color.rgb.endswith("E5E7EB")
+    assert ws.cell(r_dat, 4).fill.start_color.rgb.endswith("E5E7EB")
 
     r_note = row_types["note"]
-    assert ws.cell(r_note, 5).fill.start_color.rgb.endswith("E5E7EB")
+    assert ws.cell(r_note, 4).fill.start_color.rgb.endswith("E5E7EB")
 
     # Verify Sheet "Notes & Summary" COUNTIF formulas, metadata, notes, assumptions
     ws_sum = wb["Notes & Summary"]
@@ -277,7 +278,7 @@ def test_general_tolerance_note_visible_in_excel_pdf_json(tmp_path: Path) -> Non
 
     wb = load_workbook(reports["xlsx_path"], data_only=False)
     ws = wb["Inspection Report"]
-    notes_col = [str(ws.cell(r, 15).value or "") for r in range(2, ws.max_row + 1)]
+    notes_col = [str(ws.cell(r, 5).value or "") for r in range(2, ws.max_row + 1)]
     assert any(expected_note in n for n in notes_col)
     assert any("Tolerance missing" in n or "no general tolerance" in n for n in notes_col)
 
@@ -349,6 +350,6 @@ def test_completeness_signal_flagged_possibly_incomplete_in_excel_and_json_summa
     assert any("Unclaimed Body Digit" in t for t in sum_texts)
 
     ws_rep = wb["Inspection Report"]
-    notes_col = [str(ws_rep.cell(r, 15).value or "") for r in range(2, ws_rep.max_row + 1)]
+    notes_col = [str(ws_rep.cell(r, 5).value or "") for r in range(2, ws_rep.max_row + 1)]
     assert any("possible missed callout" in n for n in notes_col)
 

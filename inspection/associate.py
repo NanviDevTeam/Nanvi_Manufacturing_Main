@@ -429,26 +429,26 @@ def _find_inline_stub_target(
         tx, ty, tw, th = [float(v) for v in t["bbox"][:4]]
         tcx = tx + tw / 2.0
         tcy = ty + th / 2.0
-        max_rel_inline = _max_leader_len_for_pair(balloon, t, v_diags, eff_sheet_diag, view_frac=0.55, no_view_frac=0.25)
+        max_rel_inline = _max_leader_len_for_pair(balloon, t, v_diags, eff_sheet_diag, view_frac=0.75, no_view_frac=0.48)
         dy = abs(tcy - bcy)
         row_tol = max(20.0, 0.82 * max(bh, min(th, 36.0)))
         vert_span_ok = (ty - 8.0) <= bcy <= (ty + th + 8.0)
         if dy > row_tol and not vert_span_ok:
             continue
 
+        base_max_gap = min(max_rel_inline, max(240.0, 4.6 * bw))
+        ink_max_gap = min(max_rel_inline, max(base_max_gap, 0.36 * w))
         if tcx >= bcx:
             side = "R"
             gap_x = tx - (bx + bw)
-            max_gap = min(max_rel_inline, max(230.0, 4.6 * bw))
-            if gap_x < -16.0 or gap_x > max_gap:
+            if gap_x < -16.0 or gap_x > ink_max_gap:
                 continue
             if exit_side == "L" and gap_x > 28.0:
                 continue
         else:
             side = "L"
             gap_x = bx - (tx + tw)
-            max_gap = min(max_rel_inline, max(240.0, 4.6 * bw))
-            if gap_x < -16.0 or gap_x > max_gap:
+            if gap_x < -16.0 or gap_x > ink_max_gap:
                 continue
             if exit_side == "R" and gap_x > 22.0:
                 continue
@@ -479,19 +479,25 @@ def _find_inline_stub_target(
 
         # Check horizontal corridor ink between balloon endcap and target bbox
         ink_bonus = 0.0
+        col_cov = 0.0
         if gap_x > 6.0:
             cy0 = max(0, int(min(bcy, tcy) - max(6.0, 0.35 * bh)))
             cy1 = min(h, int(max(bcy, tcy) + max(6.0, 0.35 * bh)))
             cx0 = max(0, int(bx + bw if side == "R" else tx + tw))
             cx1 = min(w, int(tx if side == "R" else bx))
             if cy1 > cy0 and cx1 > cx0:
-                strip = gray[cy0:cy1, cx0:cx1] < 180
+                strip = gray[cy0:cy1, cx0:cx1] < 185
                 col_cov = float(np.mean(np.any(strip, axis=0)))
+                if gap_x > base_max_gap and col_cov < 0.52:
+                    # Long horizontal spans (> base_max_gap) require verified continuous leader ink
+                    continue
                 if col_cov >= 0.45:
                     ink_bonus = -16.0
                 elif col_cov < 0.10 and gap_x > max(75.0, 1.8 * bw):
                     # No connecting leader ink across a wide empty gap
                     continue
+        elif gap_x > base_max_gap:
+            continue
 
         side_penalty = 0.0 if (not exit_side or exit_side == side) else 30.0
         shared_penalty = 22.0 if t["id"] in linked_target_ids else 0.0
@@ -547,9 +553,9 @@ def _trace_leader_via_hough(
 
     b_vid = balloon.get("view_id")
     b_diag = v_diags.get(b_vid) if b_vid is not None else None
-    max_hop_seg = (0.45 * b_diag) if b_diag is not None else (0.18 * eff_sheet_diag)
+    max_hop_seg = (0.55 * b_diag) if b_diag is not None else (0.45 * eff_sheet_diag)
 
-    # BFS across chained elbow/leader segments (max 3 hops)
+    # BFS across chained elbow/leader segments (max 4 hops)
     depth_map: dict[int, int] = {i: 0 for i in start_indices}
     parent: dict[int, Optional[int]] = {i: None for i in start_indices}
     queue: deque[tuple[int, int]] = deque((i, 0) for i in start_indices)
@@ -557,7 +563,7 @@ def _trace_leader_via_hough(
 
     while queue:
         cur, depth = queue.popleft()
-        if depth >= 2:
+        if depth >= 4:
             continue
         cx1, cy1, cx2, cy2 = segments[cur]
         for j, (nx1, ny1, nx2, ny2) in enumerate(segments):
@@ -586,7 +592,7 @@ def _trace_leader_via_hough(
     for t in targets:
         if v_boxes and not _same_view_allowed(balloon, t, v_boxes, v_diags):
             continue
-        max_len = _max_leader_len_for_pair(balloon, t, v_diags, eff_sheet_diag, view_frac=0.80, no_view_frac=0.35)
+        max_len = _max_leader_len_for_pair(balloon, t, v_diags, eff_sheet_diag, view_frac=0.82, no_view_frac=0.48)
         t_box = t["bbox"]
         shared_pen = 22.0 if t["id"] in linked_target_ids else 0.0
         dim_segs = target_dim_segs.get(t["id"]) or []
@@ -1120,13 +1126,38 @@ def associate_characteristics(
     has_existing = bool(balloons) or has_pre_numbered
 
     if balloons:
-        linked_target_ids: set[str] = {it["id"] for it in inspectable if it.get("balloon_number") is not None}
+        linked_target_ids: set[str] = set()
+        prelinked_balloon_ids: set[str] = set()
+
+        # Step 1a-pre: Honor inspectable items already explicitly paired to a printed balloon in detect.py
+        # (e.g. consolidated multi-line hole/PCD specification blocks pointed to by a single balloon)
+        for it in inspectable:
+            it_bn = it.get("balloon_number")
+            if it_bn is None or it.get("balloon_source") not in ("existing", None):
+                continue
+            linked_target_ids.add(it["id"])
+            for b in balloons:
+                if str(b["id"]) in prelinked_balloon_ids:
+                    continue
+                b_num = b.get("balloon_number") if b.get("balloon_number") is not None else (b.get("parsed") or {}).get("balloon_number")
+                if b_num is not None and str(b_num) == str(it_bn):
+                    bx, by, bw, bh = [float(v) for v in b["bbox"][:4]]
+                    bcx, bcy = bx + bw / 2.0, by + bh / 2.0
+                    _, pt_t = _point_to_rect_distance(bcx, bcy, it["bbox"])
+                    _attach_balloon_to_target(
+                        b,
+                        it,
+                        "leader_line",
+                        [[int(round(bcx)), int(round(bcy))], [int(round(pt_t[0])), int(round(pt_t[1]))]],
+                    )
+                    prelinked_balloon_ids.add(str(b["id"]))
+                    break
 
         # Step 1a: Link exact-number and row-aligned note pills FIRST so adjacent/orphan pills never hijack another note
         # Step 1b: Allow remaining unviewed pills strictly inside notes_bbox to claim nearby unlinked notes
         inner_notes_bbox = (layout.get("inner_notes") or {}).get("bbox")
         note_pass_candidates: list[dict[str, Any]] = []
-        note_claimed_balloon_ids: set[str] = set()
+        note_claimed_balloon_ids: set[str] = set(prelinked_balloon_ids)
 
         def _try_match_note_pill(b: dict[str, Any], allow_zone_fallback: bool) -> Optional[dict[str, Any]]:
             bx, by, bw, bh = [float(v) for v in b["bbox"][:4]]
@@ -1176,6 +1207,8 @@ def associate_characteristics(
             return matched_note
 
         for b in balloons:
+            if str(b["id"]) in prelinked_balloon_ids:
+                continue
             mn = _try_match_note_pill(b, allow_zone_fallback=False)
             if mn is not None:
                 b_num = b.get("balloon_number") if b.get("balloon_number") is not None else (b.get("parsed") or {}).get("balloon_number")
@@ -1220,20 +1253,34 @@ def associate_characteristics(
                 remaining_balloons.append(b)
 
         # Promote any reference_item that has an inspection balloon pointing directly at it on the same row
+        # (either within direct stub distance OR connected via continuous horizontal leader ink)
         for b in remaining_balloons:
             bx, by, bw, bh = [float(v) for v in b["bbox"][:4]]
             bcy = by + bh / 2.0
             for ref_it in list(reference_items):
                 rx, ry, rw, rh = [float(v) for v in ref_it["bbox"][:4]]
                 rcy = ry + rh / 2.0
+                if abs(rcy - bcy) > max(18.0, 0.85 * bh):
+                    continue
                 gap_lr = max(rx - (bx + bw), bx - (rx + rw))
-                if abs(rcy - bcy) <= max(18.0, 0.80 * bh) and -10.0 <= gap_lr <= max(140.0, 4.2 * bw):
-                    has_insp_on_row = any(
+                direct_ok = -10.0 <= gap_lr <= max(160.0, 4.2 * bw)
+                ink_ok = False
+                if not direct_ok and max(160.0, 4.2 * bw) < gap_lr <= min(560.0, 0.25 * w):
+                    cx0_r = max(0, int(bx + bw if rx >= bx else rx + rw))
+                    cx1_r = min(w, int(rx if rx >= bx else bx))
+                    cy0_r = max(0, int(min(bcy, rcy) - max(6.0, 0.35 * bh)))
+                    cy1_r = min(h, int(max(bcy, rcy) + max(6.0, 0.35 * bh)))
+                    if cx1_r > cx0_r + 4 and cy1_r > cy0_r:
+                        cov_r = float(np.mean(np.any(gray[cy0_r:cy1_r, cx0_r:cx1_r] < 185, axis=0)))
+                        ink_ok = cov_r >= 0.50
+                if direct_ok or ink_ok:
+                    same_side_insp = any(
                         abs((it["bbox"][1] + it["bbox"][3] / 2.0) - bcy) <= max(18.0, 0.80 * bh)
-                        and -10.0 <= max(it["bbox"][0] - (bx + bw), bx - (it["bbox"][0] + it["bbox"][2])) <= max(140.0, 4.2 * bw)
+                        and ((it["bbox"][0] >= bx) == (rx >= bx))
+                        and -10.0 <= max(it["bbox"][0] - (bx + bw), bx - (it["bbox"][0] + it["bbox"][2])) <= max(gap_lr + 10.0, 140.0)
                         for it in inspectable
                     )
-                    if not has_insp_on_row:
+                    if not same_side_insp:
                         reference_items.remove(ref_it)
                         ref_it.setdefault("parsed", {})["is_reference"] = False
                         if ref_it["parsed"].get("kind") == "REFERENCE":
@@ -1241,11 +1288,20 @@ def associate_characteristics(
                         inspectable.append(ref_it)
 
         all_targets: list[dict[str, Any]] = inspectable + datums
-        # Balloons sitting in balloon-only margin columns (views containing 0 dimensions/GD&T/datums) must not be trapped in that pseudo-view
+        # Balloons sitting in margin gutters outside their nearest view's bbox (or in balloon-only pseudo-views)
+        # must not be artificially trapped to one view when their leader points into an adjacent view!
         views_with_targets = {t.get("view_id") for t in all_targets if t.get("view_id") is not None}
         for b in remaining_balloons:
-            if b.get("view_id") is not None and b.get("view_id") not in views_with_targets:
+            bvid = b.get("view_id")
+            if bvid is None:
+                continue
+            if bvid not in views_with_targets:
                 b["view_id"] = None
+            elif bvid in view_bboxes_by_id:
+                bx_m, by_m, bw_m, bh_m = [float(v) for v in b["bbox"][:4]]
+                d_out_m = _point_to_rect_distance(bx_m + bw_m / 2.0, by_m + bh_m / 2.0, view_bboxes_by_id[bvid])[0]
+                if d_out_m > 12.0:
+                    b["view_id"] = None
         target_dim_segs = _build_target_dimension_segments(all_targets, segments)
 
         # Step 2a: Lock tight row-aligned adjacent balloons (<= 45px) first so distant leaders cannot steal them
@@ -1417,7 +1473,11 @@ def associate_characteristics(
                         bx_c, by_c, bw_c, bh_c = [float(v) for v in b["bbox"][:4]]
                         tcx_c = float(row_cross["bbox"][0]) + float(row_cross["bbox"][2]) / 2.0
                         bcx_c = bx_c + bw_c / 2.0
-                        if (exit_side == "right" and tcx_c > bcx_c) or (exit_side == "left" and tcx_c < bcx_c) or exit_side not in ("left", "right"):
+                        if (
+                            (exit_side in ("R", "right") and tcx_c > bcx_c)
+                            or (exit_side in ("L", "left") and tcx_c < bcx_c)
+                            or exit_side not in ("L", "R", "left", "right")
+                        ):
                             _, pt_tc = _point_to_rect_distance(bcx_c, by_c + bh_c / 2.0, row_cross["bbox"])
                             target = row_cross
                             polyline = [[int(round(bcx_c)), int(round(by_c + bh_c / 2.0))], [int(round(pt_tc[0])), int(round(pt_tc[1]))]]
@@ -1524,6 +1584,12 @@ def associate_characteristics(
             it["association_method"] = "fresh_numbered" if ignore_existing_balloons else "auto_numbered"
             it["include_in_report"] = True
             next_num += 1
+        if not ignore_existing_balloons:
+            # On non-ballooned sheets, notes keep their note_number without colliding with auto-numbered balloon IDs
+            for nt in notes:
+                nt["balloon_number"] = None
+                nt["balloon_numbers"] = []
+                nt["balloon_source"] = None
         if ignore_existing_balloons:
             reference_items_sorted = sorted(
                 reference_items,
@@ -1583,6 +1649,10 @@ def associate_characteristics(
                 it["include_in_report"] = True
                 it.pop("balloon_bbox", None)
                 next_num += 1
+            for nt in notes:
+                nt["balloon_number"] = None
+                nt["balloon_numbers"] = []
+                nt["balloon_source"] = None
         elif len(existing_int_nums) >= 2:
             for seq_n in range(1, max_existing):
                 if seq_n not in existing_int_nums:

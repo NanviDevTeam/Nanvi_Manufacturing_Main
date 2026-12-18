@@ -38,8 +38,8 @@ ROLE_PROFILES: Dict[str, Dict[str, Any]] = {
         "tier": "admin",
         "level": 5,
         "label": "Admin — Full Access + Admin Panel",
-        "access_summary": "All Modules (Steps 1-9), AI Assistant & Admin Panel",
-        "allowed_steps": [1, 2, 3, 4, 5, 6, 7, 8, 9, "assistant", "admin"],
+        "access_summary": "All Modules (Steps 1-10), AI Assistant & Admin Panel",
+        "allowed_steps": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, "assistant", "admin"],
         "permissions": [
             "admin:full_access",
             "admin:users",
@@ -65,8 +65,8 @@ ROLE_PROFILES: Dict[str, Dict[str, Any]] = {
         "tier": "tier_4",
         "level": 4,
         "label": "Tier 4 — Senior Engineer & Quotation",
-        "access_summary": "All Engineering, CAD, Feasibility, GD&T, TFC, Quotation & Reports (Steps 1-9) + AI Assistant",
-        "allowed_steps": [1, 2, 3, 4, 5, 6, 7, 8, 9, "assistant"],
+        "access_summary": "All Engineering, CAD, Feasibility, GD&T, TFC, Quotation, Inspection & Metrology (Steps 1-10) + AI Assistant",
+        "allowed_steps": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, "assistant"],
         "permissions": [
             "manufacturing:intelligence",
             "cad:reconstruction_3d",
@@ -87,8 +87,8 @@ ROLE_PROFILES: Dict[str, Dict[str, Any]] = {
         "tier": "tier_3",
         "level": 3,
         "label": "Tier 3 — Mfg & GD&T Engineer",
-        "access_summary": "Upload, Ballooning, 3D CAD, Mfg Feasibility, GD&T, TFC, Inspection & AI Assistant (No Quotation/Admin)",
-        "allowed_steps": [1, 2, 3, 4, 5, 6, 8, 9, "assistant"],
+        "access_summary": "Upload, Ballooning, 3D CAD, Mfg Feasibility, GD&T, TFC, Inspection, Metrology & AI Assistant (No Quotation/Admin)",
+        "allowed_steps": [1, 2, 3, 4, 5, 6, 8, 9, 10, "assistant"],
         "permissions": [
             "manufacturing:intelligence",
             "cad:reconstruction_3d",
@@ -108,8 +108,8 @@ ROLE_PROFILES: Dict[str, Dict[str, Any]] = {
         "tier": "tier_2",
         "level": 2,
         "label": "Tier 2 — CAD & Quality Inspector",
-        "access_summary": "Upload, Ballooning, 3D Model, Inspection Stats, Work Standard (Steps 1, 2, 4, 8, 9) + User/Password Creation",
-        "allowed_steps": [1, 2, 4, 8, 9, "admin"],
+        "access_summary": "Upload, Ballooning, 3D Model, Inspection Stats, Work Standard, Measurement Calc (Steps 1, 2, 4, 8, 9, 10) + User/Password Creation",
+        "allowed_steps": [1, 2, 4, 8, 9, 10, "admin"],
         "permissions": [
             "cad:reconstruction_3d",
             "drawing:ballooning",
@@ -181,7 +181,7 @@ DEFAULT_PERMISSIONS: List[str] = list(ROLE_PROFILES["Tier 1"]["permissions"])
 
 def _build_access_summary(steps: List[Any], can_create: bool, can_logs: bool, is_adm: bool) -> str:
     if is_adm:
-        return "All Modules (Steps 1-9), AI Assistant & Full Admin Panel"
+        return "All Modules (Steps 1-10), AI Assistant & Full Admin Panel"
     nums = sorted(s for s in steps if isinstance(s, int))
     parts = [f"Steps {', '.join(str(n) for n in nums)}" if nums else "No Workspace Steps"]
     if "assistant" in steps:
@@ -209,7 +209,7 @@ def _derive_permissions_from_steps(steps: List[Any], can_create: bool, can_logs:
         perms.append("tfc:commitment")
     if 7 in steps:
         perms.append("quotation:engineering")
-    if 8 in steps or 9 in steps:
+    if 8 in steps or 9 in steps or 10 in steps:
         perms.append("inspection:metrology")
         perms.append("reports:view")
     if "assistant" in steps:
@@ -247,7 +247,7 @@ def _sync_role_profiles() -> Dict[str, Dict[str, Any]]:
                                 else:
                                     try:
                                         iv = int(st)
-                                        if 1 <= iv <= 9 and iv not in cleaned_steps:
+                                        if 1 <= iv <= 10 and iv not in cleaned_steps:
                                             cleaned_steps.append(iv)
                                     except (TypeError, ValueError):
                                         pass
@@ -365,7 +365,7 @@ def update_role_profile(
             else:
                 try:
                     iv = int(st)
-                    if 1 <= iv <= 9 and iv not in cleaned:
+                    if 1 <= iv <= 10 and iv not in cleaned:
                         cleaned.append(iv)
                 except (TypeError, ValueError):
                     pass

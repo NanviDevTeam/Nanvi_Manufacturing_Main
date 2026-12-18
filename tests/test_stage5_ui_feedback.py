@@ -215,11 +215,11 @@ def test_review_ui_feedback_loop_and_report_regeneration(tmp_path: Path) -> None
             updated = update_inspection_report(pid, body=req_body, feedback_dir=str(fb_dir), db=db)
             assert updated["feedback_saved"] == 3  # 1 edit + 1 add + 1 delete
 
-            # Verify Excel reflects edited + added row cleanly
+            # Verify Excel reflects edited + added row cleanly (Specification is col 4 = D)
             xlsx_path = Path(download_inspection_artifact(pid, "xlsx", db=db).path)
             wb = load_workbook(xlsx_path, data_only=False)
             ws = wb["Inspection Report"]
-            chars_col = [str(ws.cell(r, 5).value or "") for r in range(2, ws.max_row + 1)]
+            chars_col = [str(ws.cell(r, 4).value or "") for r in range(2, ws.max_row + 1)]
             assert any("17.8" in c for c in chars_col)
             assert any("R6" in c for c in chars_col)
 
@@ -411,7 +411,31 @@ def test_step4b_crop_ocr_move_renumber_and_honesty_ui(tmp_path: Path) -> None:
     assert 'id="inspCanvasModeSeg"' in html_txt
     assert 'id="inspNumberingOrder"' in html_txt
     assert "/settings" in js_txt
-    assert "<th>Source</th>" in html_txt and "<th>Needs Review</th>" in html_txt
+    import re as _re
+    tbl_m = _re.search(r'<table[^>]*id="inspReviewTbl"[^>]*>\s*<thead>\s*<tr>(.*?)</tr>', html_txt, _re.DOTALL)
+    assert tbl_m is not None
+    tbl_headers = [h.strip() for h in _re.findall(r"<th>(.*?)</th>", tbl_m.group(1))]
+    assert tbl_headers == [
+        "Serial / Balloon Number",
+        "Name / Part Description",
+        "Category",
+        "Specification",
+        "Description",
+        "Key Parameter",
+        "Unit",
+        "Nominal",
+        "Tol+",
+        "Tol-",
+        "Min",
+        "Max",
+        "Action",
+    ]
+    assert "Parameter" not in tbl_headers
+    assert "View" not in tbl_headers
+    assert "Source" not in tbl_headers
+    assert "Needs Review" not in tbl_headers
+    assert "Conf" not in tbl_headers
+    assert "Notes / Alerts" not in tbl_headers
     assert "/crop-ocr" in js_txt and "/api/inspection/projects/" in js_txt
     assert "100% Verified" not in js_txt
     assert "100% DETECTED" not in ann_txt
@@ -903,5 +927,108 @@ def test_balloon_modes_preserve_by_default_and_keep_fresh_as_an_option(
             assert got_fresh["missing_balloons"] == []
             fresh_b = [r["balloon"] for r in got_fresh["rows"] if r["category"] == "inspectable"]
             assert fresh_b == list(range(1, len(fresh_b) + 1))
+        finally:
+            delete_project(pid, db=db)
+
+
+def test_recommended_column_order_roundtrip_persistence_and_exports(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Editable Parameter, Name/Part Description, Specification, Category, Description, Key Parameter, optional View persist to API, Excel, PDF & JSON."""
+    from fastapi.datastructures import UploadFile
+    from app.db import SessionLocal
+    from app.modules.drawing_to_3d.routes import delete_project
+    from inspection import report as insp_report
+    from inspection.api import (
+        EditableRow,
+        ReviewUpdateBody,
+        download_inspection_artifact,
+        get_inspection_project,
+        update_inspection_report,
+        upload_inspection_drawing,
+    )
+
+    monkeypatch.setattr(insp_report, "_find_libreoffice", lambda: None)
+    vec_pdf = _build_vector_pdf_with_balloons(tmp_path / "cols_vec.pdf")
+    with SessionLocal() as db:
+        with vec_pdf.open("rb") as fh:
+            up_res = upload_inspection_drawing(file=UploadFile(filename="cols_vec.pdf", file=io.BytesIO(fh.read())), db=db)
+        pid = up_res["project_id"]
+        try:
+            proj = get_inspection_project(pid, db=db)
+            rows = list(proj["rows"])
+            target = next(r for r in rows if r["category"] == "inspectable")
+            orig_source = target["source"]
+
+            # Edit every recommended column including clearing optional View
+            target["parameter"] = "17.50 +/- 0.20 (extracted)"
+            target["part_description"] = "Main Pulley Bore"
+            target["characteristic"] = "Ø17.50 ±0.20"
+            target["specification"] = "Ø17.50 ±0.20"
+            target["type"] = "diameter"
+            target["description"] = "Check with bore gauge after finish grind"
+            target["notes"] = "Check with bore gauge after finish grind"
+            target["classification"] = "KEY"
+            target["view"] = ""
+
+            req = ReviewUpdateBody(
+                rows=[EditableRow(**{k: r.get(k) for k in EditableRow.model_fields if k in r}) for r in rows],
+                deleted_ids=[],
+                save_feedback=False,
+                rebuild_3d=False,
+            )
+            upd = update_inspection_report(pid, body=req, db=db)
+            saved_row = next(r for r in upd["rows"] if r["id"] == target["id"])
+            assert saved_row["parameter"] == "17.50 +/- 0.20 (extracted)"
+            assert saved_row["part_description"] == "Main Pulley Bore"
+            assert saved_row["specification"] == "Ø17.50 ±0.20"
+            assert saved_row["characteristic"] == "Ø17.50 ±0.20"
+            assert saved_row["type"] == "diameter"
+            assert saved_row["description"] == "Check with bore gauge after finish grind"
+            assert saved_row["classification"] == "KEY"
+            assert saved_row["key_parameter"] == "KEY"
+            assert saved_row["view"] == ""
+            assert saved_row["source"] == orig_source  # preserved internally
+
+            # Reload from cached state to confirm persistence
+            reloaded = get_inspection_project(pid, db=db)
+            reloaded_row = next(r for r in reloaded["rows"] if r["id"] == target["id"])
+            assert reloaded_row["part_description"] == "Main Pulley Bore"
+            assert reloaded_row["description"] == "Check with bore gauge after finish grind"
+            assert reloaded_row["view"] == ""
+
+            # Verify Excel columns & values match updated order (Parameter & View removed, Category between Name/Part Description and Specification)
+            xlsx_path = Path(download_inspection_artifact(pid, "xlsx", db=db).path)
+            wb = load_workbook(xlsx_path, data_only=False)
+            ws = wb["Inspection Report"]
+            hdrs = [ws.cell(1, c).value for c in range(1, 16)]
+            assert hdrs[:6] == [
+                "Serial / Balloon Number",
+                "Name / Part Description",
+                "Category",
+                "Specification",
+                "Description",
+                "Key Parameter",
+            ]
+            assert "Parameter" not in hdrs
+            assert "View" not in hdrs
+            match_r = next(r for r in range(2, ws.max_row + 1) if ws.cell(r, 2).value == "Main Pulley Bore")
+            assert ws.cell(match_r, 3).value == "diameter"
+            assert ws.cell(match_r, 4).value == "Ø17.50 ±0.20"
+            assert ws.cell(match_r, 5).value == "Check with bore gauge after finish grind"
+            assert ws.cell(match_r, 6).value == "KEY"
+
+            # Verify PDF & JSON contain edited values
+            pdf_doc = fitz.open(Path(download_inspection_artifact(pid, "pdf", db=db).path))
+            pdf_txt = "\n".join(pg.get_text("text") for pg in pdf_doc)
+            pdf_doc.close()
+            assert "Main Pulley Bore" in pdf_txt
+            assert "Check with bore gauge" in pdf_txt
+
+            json_payload = json.loads(Path(download_inspection_artifact(pid, "json", db=db).path).read_text(encoding="utf-8"))
+            jrow = next(r for r in json_payload["report_rows"] if r["id"] == target["id"])
+            assert jrow["part_description"] == "Main Pulley Bore"
+            assert jrow["parameter"] == "17.50 +/- 0.20 (extracted)"
+            assert jrow["description"] == "Check with bore gauge after finish grind"
         finally:
             delete_project(pid, db=db)

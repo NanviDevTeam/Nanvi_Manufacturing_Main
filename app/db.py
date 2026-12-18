@@ -47,6 +47,7 @@ class DrawingProject(Base):
     parameters = relationship("DrawingParameter", cascade="all, delete-orphan")
     gdt_feasibility = relationship("GdtFeasibilityRecord", cascade="all, delete-orphan")
     tfc_records = relationship("TfcDecisionRecord", cascade="all, delete-orphan")
+    metrology_records = relationship("MetrologyRecord", cascade="all, delete-orphan")
 
 
 class ExtractedDimension(Base):
@@ -139,6 +140,84 @@ class TfcDecisionRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class MetrologyInstrument(Base):
+    """Calibrated metrology instrument registry (Vernier, Micrometer, Bore Gauge, Height Gauge, Dial Indicator, CMM)."""
+    __tablename__ = "metrology_instruments"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    instrument_code: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    instrument_type: Mapped[str] = mapped_column(String(40), index=True)
+    make_model: Mapped[str] = mapped_column(String(160), default="")
+    serial_number: Mapped[str] = mapped_column(String(80), default="")
+    resolution: Mapped[str] = mapped_column(String(32), default="0.01")
+    measure_range: Mapped[str] = mapped_column(String(80), default="")
+    unit: Mapped[str] = mapped_column(String(16), default="mm")
+    calibration_due_date: Mapped[str] = mapped_column(String(32), default="")
+    calibration_status: Mapped[str] = mapped_column(String(32), default="Calibrated")
+    certificate_reference: Mapped[str] = mapped_column(String(120), default="")
+    default_uncertainty: Mapped[str] = mapped_column(String(32), default="0.002")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class MetrologyRecord(Base):
+    """Traceable measurement calculation record preserving raw inputs separately from corrected values & decisions."""
+    __tablename__ = "metrology_records"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    drawing_id: Mapped[str] = mapped_column(ForeignKey("drawing_projects.id"), index=True)
+    characteristic_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    balloon_number: Mapped[str] = mapped_column(String(32), default="")
+    feature_name: Mapped[str] = mapped_column(String(200), default="")
+    original_spec: Mapped[str] = mapped_column(String(255), default="")
+    standard_profile: Mapped[str] = mapped_column(String(40), default="ISO_GPS")
+    method: Mapped[str] = mapped_column(String(40), default="manual")
+    instrument_id: Mapped[str] = mapped_column(String(64), default="")
+    instrument_code: Mapped[str] = mapped_column(String(64), default="")
+    calibration_status: Mapped[str] = mapped_column(String(40), default="Calibrated")
+    operator: Mapped[str] = mapped_column(String(120), default="")
+    lot_number: Mapped[str] = mapped_column(String(80), default="")
+    temperature_c: Mapped[str] = mapped_column(String(24), default="20.0")
+    unit: Mapped[str] = mapped_column(String(16), default="mm")
+    nominal: Mapped[str] = mapped_column(String(48), default="")
+    upper_tol: Mapped[str] = mapped_column(String(48), default="")
+    lower_tol: Mapped[str] = mapped_column(String(48), default="")
+    lsl: Mapped[str] = mapped_column(String(48), default="")
+    usl: Mapped[str] = mapped_column(String(48), default="")
+    raw_inputs_json: Mapped[str] = mapped_column(Text, default="{}")
+    corrections_json: Mapped[str] = mapped_column(Text, default="{}")
+    observed_value: Mapped[str] = mapped_column(String(48), default="")
+    corrected_value: Mapped[str] = mapped_column(String(48), default="")
+    deviation: Mapped[str] = mapped_column(String(48), default="")
+    uncertainty_json: Mapped[str] = mapped_column(Text, default="{}")
+    expanded_uncertainty: Mapped[str] = mapped_column(String(48), default="0")
+    coverage_factor: Mapped[str] = mapped_column(String(16), default="2")
+    decision_rule: Mapped[str] = mapped_column(String(40), default="guard_band")
+    limit_check_status: Mapped[str] = mapped_column(String(40), default="NOT_EVALUATED")
+    conformity_status: Mapped[str] = mapped_column(String(40), default="REVIEW_REQUIRED")
+    formula_id: Mapped[str] = mapped_column(String(48), default="")
+    formula_version: Mapped[str] = mapped_column(String(24), default="1.0.0")
+    result_snapshot_json: Mapped[str] = mapped_column(Text, default="{}")
+    ncr_required: Mapped[bool] = mapped_column(Boolean, default=False)
+    ncr_status: Mapped[str] = mapped_column(String(40), default="None")
+    ncr_disposition: Mapped[str] = mapped_column(Text, default="")
+    engineer_notes: Mapped[str] = mapped_column(Text, default="")
+    verified_by: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class MetrologyAuditEvent(Base):
+    """Append-only metrology quality audit trail (Spec Section 10 & SRS FR-14)."""
+    __tablename__ = "metrology_audit_events"
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    drawing_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    record_id: Mapped[str] = mapped_column(String(64), default="", index=True)
+    actor: Mapped[str] = mapped_column(String(120), default="system")
+    action: Mapped[str] = mapped_column(String(80), default="")
+    old_value_json: Mapped[str] = mapped_column(Text, default="{}")
+    new_value_json: Mapped[str] = mapped_column(Text, default="{}")
+    reason: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
 class GeneratedModel(Base):
     __tablename__ = "generated_models"
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -225,7 +304,7 @@ def seed_default_users():
                 ceo = User(
                     id="usr_ceo",
                     username="CEO",
-                    email="ceo@nanvi.ai",
+                    email="harishraja806@gmail.com",
                     full_name="Chief Executive Officer",
                     role="Admin",
                     company="Nanvi Manufacturing AI",
@@ -462,10 +541,110 @@ def _migrate_users_schema():
             pass
 
 
+def seed_default_metrology_instruments():
+    """Seed standard calibrated shop-floor metrology instruments if the registry is empty."""
+    with SessionLocal() as s:
+        try:
+            if s.query(MetrologyInstrument).count() > 0:
+                return
+            defaults = [
+                MetrologyInstrument(
+                    id="inst_vc_001",
+                    instrument_code="VC-001",
+                    instrument_type="vernier_caliper",
+                    make_model="Mitutoyo Absolute Digimatic 500-196-30",
+                    serial_number="MIT-VC-2026-01",
+                    resolution="0.01",
+                    measure_range="0-150 mm",
+                    unit="mm",
+                    calibration_due_date="2027-06-30",
+                    calibration_status="Calibrated",
+                    certificate_reference="NABL-CAL-VC-001",
+                    default_uncertainty="0.015",
+                ),
+                MetrologyInstrument(
+                    id="inst_om_001",
+                    instrument_code="OM-001",
+                    instrument_type="micrometer",
+                    make_model="Mitutoyo Outside Micrometer 293-240-30",
+                    serial_number="MIT-OM-2026-04",
+                    resolution="0.001",
+                    measure_range="0-25 mm",
+                    unit="mm",
+                    calibration_due_date="2027-06-30",
+                    calibration_status="Calibrated",
+                    certificate_reference="NABL-CAL-OM-001",
+                    default_uncertainty="0.002",
+                ),
+                MetrologyInstrument(
+                    id="inst_bg_014",
+                    instrument_code="BG-014",
+                    instrument_type="bore_gauge",
+                    make_model="Mitutoyo Dial Bore Gauge 511-701",
+                    serial_number="MIT-BG-2026-14",
+                    resolution="0.001",
+                    measure_range="18-35 mm",
+                    unit="mm",
+                    calibration_due_date="2027-06-30",
+                    calibration_status="Calibrated",
+                    certificate_reference="NABL-CAL-BG-014",
+                    default_uncertainty="0.003",
+                ),
+                MetrologyInstrument(
+                    id="inst_hg_003",
+                    instrument_code="HG-003",
+                    instrument_type="height_gauge",
+                    make_model="Mitutoyo LH-600E Linear Height Gauge",
+                    serial_number="MIT-HG-2026-03",
+                    resolution="0.001",
+                    measure_range="0-600 mm",
+                    unit="mm",
+                    calibration_due_date="2027-06-30",
+                    calibration_status="Calibrated",
+                    certificate_reference="NABL-CAL-HG-003",
+                    default_uncertainty="0.004",
+                ),
+                MetrologyInstrument(
+                    id="inst_di_007",
+                    instrument_code="DI-007",
+                    instrument_type="dial_indicator",
+                    make_model="Mitutoyo Dial Test Indicator 513-404-10E",
+                    serial_number="MIT-DI-2026-07",
+                    resolution="0.001",
+                    measure_range="0-0.8 mm",
+                    unit="mm",
+                    calibration_due_date="2027-06-30",
+                    calibration_status="Calibrated",
+                    certificate_reference="NABL-CAL-DI-007",
+                    default_uncertainty="0.002",
+                ),
+                MetrologyInstrument(
+                    id="inst_cmm_001",
+                    instrument_code="CMM-001",
+                    instrument_type="cmm",
+                    make_model="Zeiss CONTURA 9/12/8 RDS-C",
+                    serial_number="ZEISS-CMM-2026-01",
+                    resolution="0.0005",
+                    measure_range="900x1200x800 mm",
+                    unit="mm",
+                    calibration_due_date="2027-06-30",
+                    calibration_status="Calibrated",
+                    certificate_reference="ISO10360-CMM-001",
+                    default_uncertainty="0.0018",
+                ),
+            ]
+            for inst in defaults:
+                s.add(inst)
+            s.commit()
+        except Exception:
+            s.rollback()
+
+
 def init_db():
     Base.metadata.create_all(engine)
     _migrate_users_schema()
     seed_default_users()
+    seed_default_metrology_instruments()
 
 
 def get_db():

@@ -445,16 +445,16 @@ def test_gdt_sync_auto_fills_all_nine_columns_and_leaves_two_manual(
         db.commit()
 
         rows = feasibility_service.sync_project_gdt_feasibility(db, proj)
-        assert len(rows) >= 5
+        assert len(rows) == 1
 
         orm_rows = db.query(GdtFeasibilityRecord).filter(GdtFeasibilityRecord.drawing_id == pid).all()
-        assert len(orm_rows) >= 5
+        assert len(orm_rows) == 1
         specs = {r.original_value for r in orm_rows}
         assert "// 0.1 A" in specs
-        assert "Ra 0.8" in specs
-        assert "60 THRU  Ø64 SF  3" in specs
-        assert "R0.4" in specs
-        assert "39.5±0.2" in specs
+        assert "Ra 0.8" not in specs
+        assert "60 THRU  Ø64 SF  3" not in specs
+        assert "R0.4" not in specs
+        assert "39.5±0.2" not in specs
 
         for r in orm_rows:
             assert r.category

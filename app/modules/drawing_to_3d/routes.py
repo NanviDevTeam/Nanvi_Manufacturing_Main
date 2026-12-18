@@ -1630,6 +1630,7 @@ class GdtFeasibilityItem(BaseModel):
     characteristic_key: str | None = None
     engineer_achievable: str = "Pending Verification"
     engineer_comments: str = ""
+    inspection_instrument: str | None = None
 
 
 class GdtFeasibilityBody(BaseModel):
@@ -1672,7 +1673,8 @@ def save_parameter_feasibility(pid: str, body: ParameterFeasibilityBody, sess: d
     updated = feasibility_service.update_parameter_feasibility(
         db, p, [item.model_dump(exclude_unset=True) for item in body.items]
     )
-    return {"project_id": p.id, "parameters": updated}
+    gdts = feasibility_service.sync_project_gdt_feasibility(db, p)
+    return {"project_id": p.id, "parameters": updated, "gdt_controls": gdts}
 
 
 @router.get("/projects/{pid}/gdt/feasibility")
@@ -1688,9 +1690,10 @@ def save_gdt_feasibility(pid: str, body: GdtFeasibilityBody, sess: dict | None =
     require_step_access(sess, 5)
     p = _get(db, pid, sess)
     controls = feasibility_service.update_gdt_feasibility_decisions(
-        db, p, [item.model_dump() for item in body.items]
+        db, p, [item.model_dump(exclude_unset=True) for item in body.items]
     )
-    return {"project_id": p.id, "gdt_controls": controls}
+    params = feasibility_service.sync_project_parameters(db, p)
+    return {"project_id": p.id, "gdt_controls": controls, "parameters": params}
 
 
 @router.post("/projects/{pid}/gdt/characteristics")
@@ -1744,18 +1747,24 @@ class Egf01ReportUpdateBody(BaseModel):
     signoff: dict = {}
 
 
+def _require_egf01_access(sess: dict | None) -> None:
+    sess = _as_sess(sess)
+    if sess and not any(role_allows_step(sess.get("role"), st) for st in (3, 8)):
+        require_step_access(sess, 8)
+
+
 @router.get("/projects/{pid}/feasibility-report")
 def get_egf01_feasibility_report(pid: str, refresh: bool = False, sess: dict | None = Depends(optional_authenticated_session), db: Session = Depends(get_db)):
     from app.modules.feasibility_report import get_or_create_egf01
-    require_step_access(sess, 8)
+    _require_egf01_access(sess)
     p = _get(db, pid, sess)
     return get_or_create_egf01(db, p, refresh=refresh)
 
 
 @router.put("/projects/{pid}/feasibility-report")
 def update_egf01_feasibility_report(pid: str, body: Egf01ReportUpdateBody, sess: dict | None = Depends(optional_authenticated_session), db: Session = Depends(get_db)):
-    from app.modules.feasibility_report import get_or_create_egf01, save_egf01_report
-    require_step_access(sess, 8)
+    from app.modules.feasibility_report.generator import get_or_create_egf01, save_egf01_report, sync_egf01_edits_to_project
+    _require_egf01_access(sess)
     p = _get(db, pid, sess)
     current = get_or_create_egf01(db, p, refresh=False)
     if body.header:
@@ -1765,6 +1774,12 @@ def update_egf01_feasibility_report(pid: str, body: Egf01ReportUpdateBody, sess:
     if body.signoff:
         current["signoff"] = body.signoff
     saved_rep = save_egf01_report(pid, current)
+    if body.rows is not None:
+        try:
+            sync_egf01_edits_to_project(db, p, body.rows)
+            saved_rep = get_or_create_egf01(db, p, refresh=False)
+        except Exception:
+            pass
     record_activity(
         db=db,
         sess=sess,
@@ -1783,7 +1798,7 @@ def update_egf01_feasibility_report(pid: str, body: Egf01ReportUpdateBody, sess:
 def export_egf01_feasibility_excel(pid: str, sess: dict | None = Depends(optional_authenticated_session), db: Session = Depends(get_db)):
     from fastapi.responses import Response
     from app.modules.feasibility_report import export_egf01_excel, get_or_create_egf01
-    require_step_access(sess, 8)
+    _require_egf01_access(sess)
     p = _get(db, pid, sess)
     report = get_or_create_egf01(db, p, refresh=False)
     data = export_egf01_excel(report)
@@ -1800,7 +1815,7 @@ def export_egf01_feasibility_excel(pid: str, sess: dict | None = Depends(optiona
 def export_egf01_feasibility_pdf(pid: str, sess: dict | None = Depends(optional_authenticated_session), db: Session = Depends(get_db)):
     from fastapi.responses import Response
     from app.modules.feasibility_report import export_egf01_pdf, get_or_create_egf01
-    require_step_access(sess, 8)
+    _require_egf01_access(sess)
     p = _get(db, pid, sess)
     report = get_or_create_egf01(db, p, refresh=False)
     data = export_egf01_pdf(report)
@@ -1811,4 +1826,103 @@ def export_egf01_feasibility_pdf(pid: str, sess: dict | None = Depends(optional_
         media_type="application/pdf",
         headers={"Content-Disposition": f'attachment; filename="EG-F-01_{safe}.pdf"'},
     )
+
+
+_SECTION_STEP_MAP: dict[str, tuple[int, ...]] = {
+    "model_3d": (4,),
+    "ballooning": (2,),
+    "characteristics": (3, 2),
+    "feasibility_study": (3,),
+    "gdt": (5,),
+    "tfc": (6,),
+    "inspection_stats": (8,),
+    "metrology_halved": (10,),
+    "metrology_calc": (10,),
+    "metrology_cmm": (10,),
+    "metrology_spc": (10,),
+    "metrology_log": (10,),
+}
+
+
+def _require_section_export_access(sess: dict | None, section: str) -> None:
+    sess = _as_sess(sess)
+    if not sess:
+        return
+    allowed = _SECTION_STEP_MAP.get(section.lower(), (1,))
+    if not any(role_allows_step(sess.get("role"), st) for st in allowed):
+        require_step_access(sess, allowed[0])
+
+
+class SectionExportBody(BaseModel):
+    project_id: str | None = None
+    filename_stem: str | None = None
+    sheet_name: str | None = None
+    title: str | None = None
+    subtitle: str | None = None
+    meta: list[list[str]] | dict | None = None
+    tables: list[dict] | None = None
+
+
+def _build_section_export_response(spec: dict, fmt: str):
+    from fastapi.responses import Response
+    from app.modules.drawing_to_3d.section_exporters import render_report_pdf, render_report_xlsx
+
+    fmt_l = str(fmt or "").strip().lower()
+    if fmt_l in ("xlsx", "excel"):
+        data = render_report_xlsx(spec)
+        media = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ext = "xlsx"
+    elif fmt_l == "pdf":
+        data = render_report_pdf(spec)
+        media = "application/pdf"
+        ext = "pdf"
+    else:
+        raise HTTPException(400, f"Unsupported export format: {fmt}")
+
+    raw_stem = str(spec.get("filename_stem") or "Report")
+    safe = "".join(c if c.isalnum() or c in "._-" else "_" for c in raw_stem).strip("_") or "Report"
+    return Response(
+        content=data,
+        media_type=media,
+        headers={"Content-Disposition": f'attachment; filename="{safe}.{ext}"'},
+    )
+
+
+@router.get("/projects/{pid}/exports/{section}/{fmt}")
+def export_project_section(
+    pid: str,
+    section: str,
+    fmt: str,
+    sess: dict | None = Depends(optional_authenticated_session),
+    db: Session = Depends(get_db),
+):
+    from app.modules.drawing_to_3d.section_exporters import build_section_report_spec
+
+    _require_section_export_access(sess, section)
+    p = _get(db, pid, sess)
+    try:
+        spec = build_section_report_spec(db, p, section)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _build_section_export_response(spec, fmt)
+
+
+@router.post("/exports/section/{section}/{fmt}")
+def export_dynamic_section(
+    section: str,
+    fmt: str,
+    body: SectionExportBody,
+    sess: dict | None = Depends(optional_authenticated_session),
+    db: Session = Depends(get_db),
+):
+    from app.modules.drawing_to_3d.section_exporters import build_section_report_spec
+
+    _require_section_export_access(sess, section)
+    p = _get(db, body.project_id, sess) if body.project_id else None
+    try:
+        spec = build_section_report_spec(db, p, section, body.model_dump(exclude_none=True))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return _build_section_export_response(spec, fmt)
+
 

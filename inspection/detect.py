@@ -455,12 +455,12 @@ def _detect_circle_and_box_contours(
         approx = cv2.approxPolyDP(c, 0.03 * peri, True)
         circularity = 4.0 * math.pi * area / (peri * peri)
 
-        # Balloon candidate: round closed ring (never match 4-corner square datum boxes like [B])
+        # Balloon candidate: round/oval/hexagonal/octagonal closed ring (never match 4-corner square datum boxes like [B])
         rect_extent = area / float(max(bw * bh, 1))
         is_square_poly = len(approx) == 4 and rect_extent >= 0.72 and 0.72 <= (bw / max(1, bh)) <= 1.38
-        if not is_square_poly and 0.68 <= (bw / max(1, bh)) <= 1.45 and circularity >= 0.66:
+        if not is_square_poly and 0.58 <= (bw / max(1, bh)) <= 1.72 and circularity >= 0.62:
             (cx, cy), r = cv2.minEnclosingCircle(c)
-            if min_r <= r <= max_r and (area / (math.pi * r * r)) >= 0.70:
+            if min_r <= r <= max_r and (area / (math.pi * r * r)) >= 0.58:
                 circles.append(
                     {
                         "cx": float(cx),
@@ -1016,21 +1016,27 @@ def _detect_pill_and_fcf_contours(
                 and bot_row_max < 0.18
             )
 
-            # Count horizontal dark-pixel runs across mid-height rows to separate 2-shaft symbols ('⌰', '//') from 1-shaft ('∠', '↗')
-            mid_runs_counts: list[int] = []
-            for ri_m in range(int(0.38 * ch), max(int(0.38 * ch) + 1, int(0.72 * ch))):
-                r_arr = dark[ri_m]
-                runs_r = 0
-                in_run = False
-                for px_v in r_arr:
-                    if px_v and not in_run:
-                        runs_r += 1
-                        in_run = True
-                    elif not px_v:
-                        in_run = False
-                if runs_r > 0:
-                    mid_runs_counts.append(runs_r)
-            med_mid_runs = sorted(mid_runs_counts)[len(mid_runs_counts) // 2] if mid_runs_counts else 0
+            # Count horizontal dark-pixel runs across mid-height, upper-half, and lower-half rows
+            # to separate 2-shaft symbols ('⌰', '//') from 1-shaft symbols ('∠', '↗', including hollow-arrowhead Pro/E '↗').
+            def _median_row_runs(y_start: int, y_end: int) -> int:
+                counts_r: list[int] = []
+                for ri_m in range(max(0, y_start), min(ch, max(y_start + 1, y_end))):
+                    r_arr = dark[ri_m]
+                    runs_r = 0
+                    in_run = False
+                    for px_v in r_arr:
+                        if px_v and not in_run:
+                            runs_r += 1
+                            in_run = True
+                        elif not px_v:
+                            in_run = False
+                    if runs_r > 0:
+                        counts_r.append(runs_r)
+                return sorted(counts_r)[len(counts_r) // 2] if counts_r else 0
+
+            med_mid_runs = _median_row_runs(int(0.38 * ch), int(0.72 * ch))
+            med_bot_runs = _median_row_runs(int(0.56 * ch), int(0.88 * ch))
+            med_top_runs = _median_row_runs(int(0.14 * ch), int(0.46 * ch))
 
             # Quadrant ink distribution for distinguishing circular runout '↗', total runout '⌰', parallelism '//', angularity '∠'
             qh, qw = ch // 2, cw // 2
@@ -1038,12 +1044,22 @@ def _detect_pill_and_fcf_contours(
             tl_ink = int(np.sum(dark[:qh, :qw]))
             bl_ink = int(np.sum(dark[qh:, :qw]))
             br_ink = int(np.sum(dark[qh:, qw:]))
+            is_single_arrow_runout = (
+                med_bot_runs <= 1
+                and bot_row_max < 0.28
+                and tl_ink < max(12, int(0.65 * max(1, tr_ink)))
+                and br_ink < max(12, int(0.65 * max(1, tr_ink)))
+                and (
+                    tr_ink >= max(16, int(1.38 * max(1, bl_ink)))
+                    or (tr_ink >= max(10, int(1.22 * max(1, bl_ink))) and bl_ink >= 4 and (tr_ink + bl_ink) >= int(1.8 * max(1, tl_ink + br_ink)))
+                )
+            )
 
             if c0_circ_sym != "?":
                 sym_hint = c0_circ_sym
             elif (
                 bot_row_max >= 0.26
-                and (med_mid_runs >= 2 or len(tall_ccs) >= 2)
+                and (med_mid_runs >= 2 or med_bot_runs >= 2 or len(tall_ccs) >= 2)
                 and top_row_max < 0.62
                 and tr_ink >= int(1.20 * max(1, tl_ink))
                 and bl_ink >= int(1.35 * max(1, br_ink))
@@ -1067,13 +1083,13 @@ def _detect_pill_and_fcf_contours(
                     sym_hint = "▱" if (l_wall_frac >= 0.65 and r_wall_frac >= 0.65) else "//"
                 else:
                     sym_hint = "//"
-            elif tr_ink >= max(16, int(1.38 * max(1, bl_ink))) and len(tall_ccs) <= 1 and med_mid_runs <= 1 and bot_row_max < 0.28 and tl_ink < max(12, int(0.65 * tr_ink)):
+            elif is_single_arrow_runout and len(tall_ccs) <= 1:
                 sym_hint = "↗"
-            elif (len(tall_ccs) >= 2 or med_mid_runs >= 2) and bot_row_max < 0.30 and mid_col_density < 0.48:
+            elif (len(tall_ccs) >= 2 or (med_bot_runs >= 2 and med_top_runs >= 2) or (med_mid_runs >= 2 and not is_single_arrow_runout)) and bot_row_max < 0.30 and mid_col_density < 0.48:
                 sym_hint = "//"
             elif mid_row_density >= 0.10 and bot_row_max < 0.30 and top_row_max < 0.30 and mid_col_density < 0.48:
                 # Single diagonal arrowhead '↗' vs two parallel diagonals '//' vs open upper arch '⌒'
-                if tr_ink >= max(16, int(1.38 * max(1, bl_ink))) and tl_ink < max(12, int(0.65 * tr_ink)):
+                if is_single_arrow_runout:
                     sym_hint = "↗"
                 else:
                     edges_c0 = (dark.astype(np.uint8)) * 255
@@ -1084,7 +1100,7 @@ def _detect_pill_and_fcf_contours(
                             1 for ln in hough_c0.reshape(-1, 4)
                             if abs(ln[2] - ln[0]) >= 2 and abs(ln[3] - ln[1]) >= max(4, ch // 3)
                         )
-                    if diag_cnt >= 2:
+                    if diag_cnt >= 2 and med_bot_runs >= 2:
                         sym_hint = "//"
                     elif abs(tl_ink - tr_ink) <= 0.35 * max(1, tr_ink) and bot_row_max < 0.22 and bl_ink > 0 and br_ink > 0:
                         sym_hint = "⌒"
@@ -1266,6 +1282,40 @@ def _detect_vector_diameter_symbol(
         total_density = float(np.mean(sym_crop > 0))
         if 0.05 <= total_density <= 0.60 and center_density >= 0.01:
             return True
+
+    # Leader-touched Ø fallback: when a horizontal leader line touches the bottom/side of Ø,
+    # the outer contour stretches wide, but the 2 closed semicircular D-holes inside Ø remain intact!
+    for idx, c in enumerate(cnts):
+        if int(h_arr[idx][3]) != -1:
+            continue
+        cx, cy, cw, ch = cv2.boundingRect(c)
+        if cw <= int(1.35 * max(1, ch)):
+            continue
+        child_boxes: list[tuple[int, int, int, int, float]] = []
+        child_idx = int(h_arr[idx][2])
+        while child_idx != -1:
+            ha = float(cv2.contourArea(cnts[child_idx]))
+            if ha >= 8.0:
+                hx, hy, hw, hh = cv2.boundingRect(cnts[child_idx])
+                if 4 <= hw <= 40 and 4 <= hh <= 40 and ((x1 - x0) - (hx + hw)) <= max_gap + 6:
+                    child_boxes.append((hx, hy, hw, hh, ha))
+            child_idx = int(h_arr[child_idx][0])
+        if len(child_boxes) >= 2:
+            for ci in range(len(child_boxes)):
+                for cj in range(ci + 1, len(child_boxes)):
+                    a, b = child_boxes[ci], child_boxes[cj]
+                    ux0 = min(a[0], b[0])
+                    uy0 = min(a[1], b[1])
+                    ux1 = max(a[0] + a[2], b[0] + b[2])
+                    uy1 = max(a[1] + a[3], b[1] + b[3])
+                    uw, uh = ux1 - ux0, uy1 - uy0
+                    if (
+                        max(10, int(0.32 * line_bh)) <= uh <= max(40, int(1.25 * line_bh))
+                        and 0.62 <= (uw / float(max(1, uh))) <= 1.38
+                        and ((x1 - x0) - ux1) <= max_gap + 4
+                        and (a[4] + b[4]) >= 0.22 * float(uw * uh)
+                    ):
+                        return True
 
     # Fallback: OCR bbox sometimes wraps the leading Ø glyph internally without emitting 'Ø' in text.
     # Require a diagonally-bisected 2-hole Ø silhouette cleanly separated before the leading digit.
@@ -1750,8 +1800,13 @@ def _is_non_dimension_noise(text: str) -> bool:
     # Revision/grid delta markers (e.g. "C1", "C7", "C2BI", "B 1", "B2") without decimal, angle, or qty (keep genuine radii like R2)
     if not re.fullmatch(r"R\d+(?:[.,]\d+)?", s, re.I) and (_ZONE_DELTA_NOISE_RE.fullmatch(s) or _REVISION_MARKER_RE.fullmatch(s)):
         return True
-    # Single digit + single letter OCR noise (e.g. "1L") or bare signed tolerance fragment ("+0.2", "-0.2", "0")
-    if re.fullmatch(r"\d[A-Za-z]|[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)|0(?:[.,]0+)?", s):
+    # Single digit + single letter OCR noise (e.g. "1L"), malformed double-dot/zero-decimal tolerance fragments ("..007", ".000"),
+    # bare signed tolerance fragments ("+0.2", "-0.2", "0"), or standalone "@6 PLACES" count labels
+    if re.fullmatch(
+        r"\d[A-Za-z]|[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)|0(?:[.,]0+)?|\.{2,}\d+|\.0+|@\s*\d{1,3}\s*(?:PLACES?|PLS\.?)",
+        s,
+        re.I,
+    ):
         return True
     if _is_mostly_letter_ocr_token(s):
         return True
@@ -1840,6 +1895,8 @@ def _extract_paragraph_callout_specs(
         return []
 
     norm = re.sub(r"(?<=\d)\.\s+(?=\d)", ".", raw)
+    norm = re.sub(r"(?<=[\d°])\s*#\s*(?=\d+(?:[.,]\d+)?)", " ±", norm)
+    norm = re.sub(r"\b(DRILL|REAM|BORE|TAP)\s+[nN]\s*(?=\d)", r"\1 Ø", norm, flags=re.I)
     norm = re.sub(r"\bTO\s+SU[I1]T\b", "TO SUIT", norm, flags=re.I)
     norm = re.sub(r"(?i)(\d+)\s*N[O0](?:'?\s*S)?\b", r"\1 NOS", norm)
 
@@ -2492,6 +2549,8 @@ def _is_in_sheet_border_zone(
     views: Sequence[dict[str, Any]],
     tokens: Sequence[dict[str, Any]] = (),
     inner_frames: Sequence[Sequence[float]] = (),
+    *,
+    is_confirmed_pill: bool = False,
 ) -> bool:
     """Return True for frame-zone labels, including sequential numeric grids, near the sheet border."""
     marker_text = text.strip().upper()
@@ -2509,8 +2568,74 @@ def _is_in_sheet_border_zone(
         if isinstance(v.get("bbox"), (list, tuple))
     )
 
-    # Universal zone-ruler check: >=4 single-token zone labels aligned on the same row/col spanning >=32% of sheet
-    if is_zone_marker and not in_view and tokens:
+    # Keep a wider frame band for grid labels, which are commonly printed just inside the sheet frame.
+    strict_outer_edge = (
+        cx_b < max(18.0, 0.020 * sh_w)
+        or cx_b > sh_w - max(18.0, 0.020 * sh_w)
+        or cy_b < max(18.0, 0.025 * sh_h)
+        or cy_b > sh_h - max(18.0, 0.025 * sh_h)
+        or bbox[0] <= 6
+        or bbox[1] <= 6
+        or (bbox[0] + bbox[2]) >= (sh_w - 6)
+        or (bbox[1] + bbox[3]) >= (sh_h - 6)
+    )
+    # Confirmed stadium-pill balloon contours are NEVER sheet border zone rulers (which are bare characters
+    # between outer frame ticks). Only reject a confirmed pill if it sits strictly outside the outer sheet margin.
+    if is_confirmed_pill:
+        if strict_outer_edge:
+            return True
+        if sheet_border and len(sheet_border) >= 4:
+            sx_p, sy_p, sw_p, sh_p = [float(v) for v in sheet_border[:4]]
+            if sw_p > 0.55 * sh_w and sh_p > 0.55 * sh_h:
+                if cx_b < sx_p - 2.0 or cx_b > sx_p + sw_p + 2.0 or cy_b < sy_p - 2.0 or cy_b > sy_p + sh_p + 2.0:
+                    return True
+        return False
+
+    # Outer image-edge strip fallback
+    in_image_edge = (
+        cx_b < max(16.0, 0.04 * sh_w)
+        or cx_b > sh_w - max(16.0, 0.04 * sh_w)
+        or cy_b < max(16.0, 0.04 * sh_h)
+        or cy_b > sh_h - max(16.0, 0.04 * sh_h)
+    )
+
+    # Check if token actually sits near the sheet perimeter or an inner frame border BEFORE running zone-ruler peer check
+    # (prevents interior vertically-aligned balloon columns like 1..24 at x=330/1730/2710 from ever being mistaken for border rulers!)
+    near_outer_perimeter = (
+        cx_b <= max(36.0, 0.055 * sh_w)
+        or cx_b >= sh_w - max(36.0, 0.055 * sh_w)
+        or cy_b <= max(36.0, 0.055 * sh_h)
+        or cy_b >= sh_h - max(36.0, 0.055 * sh_h)
+    )
+    if not near_outer_perimeter and sheet_border and len(sheet_border) >= 4:
+        sx_r, sy_r, sw_r, sh_r = [float(v) for v in sheet_border[:4]]
+        if sw_r > 0 and sh_r > 0:
+            pad_xr = max(24.0, 0.045 * sw_r)
+            pad_yr = max(24.0, 0.045 * sh_r)
+            if (
+                cx_b <= sx_r + pad_xr
+                or cx_b >= sx_r + sw_r - pad_xr
+                or cy_b <= sy_r + pad_yr
+                or cy_b >= sy_r + sh_r - pad_yr
+            ):
+                near_outer_perimeter = True
+    if not near_outer_perimeter and inner_frames:
+        for frame in inner_frames:
+            if len(frame) < 4:
+                continue
+            fx, fy, fw, fh = [float(v) for v in frame[:4]]
+            if fw <= 0 or fh <= 0:
+                continue
+            f_strip = max(24.0, 0.03 * min(fw, fh))
+            if (
+                (fy - f_strip <= cy_b <= fy + fh + f_strip and (abs(cx_b - fx) <= f_strip or abs(cx_b - (fx + fw)) <= f_strip))
+                or (fx - f_strip <= cx_b <= fx + fw + f_strip and (abs(cy_b - fy) <= f_strip or abs(cy_b - (fy + fh)) <= f_strip))
+            ):
+                near_outer_perimeter = True
+                break
+
+    # Universal zone-ruler check: >=4 single-token zone labels aligned on the same perimeter row/col spanning >=32% of sheet
+    if is_zone_marker and near_outer_perimeter and not in_view and tokens:
         row_peers = 0
         col_peers = 0
         row_xs: list[float] = []
@@ -2532,25 +2657,6 @@ def _is_in_sheet_border_zone(
             return True
         if col_peers >= 4 and col_ys and (max(col_ys) - min(col_ys)) >= 0.32 * sh_h:
             return True
-
-    # Keep a wider frame band for grid labels, which are commonly printed just inside the sheet frame.
-    strict_outer_edge = (
-        cx_b < max(18.0, 0.020 * sh_w)
-        or cx_b > sh_w - max(18.0, 0.020 * sh_w)
-        or cy_b < max(18.0, 0.025 * sh_h)
-        or cy_b > sh_h - max(18.0, 0.025 * sh_h)
-        or bbox[0] <= 6
-        or bbox[1] <= 6
-        or (bbox[0] + bbox[2]) >= (sh_w - 6)
-        or (bbox[1] + bbox[3]) >= (sh_h - 6)
-    )
-    # Outer image-edge strip fallback
-    in_image_edge = (
-        cx_b < max(16.0, 0.04 * sh_w)
-        or cx_b > sh_w - max(16.0, 0.04 * sh_w)
-        or cy_b < max(16.0, 0.04 * sh_h)
-        or cy_b > sh_h - max(16.0, 0.04 * sh_h)
-    )
 
     border_edges: list[tuple[str, float, float, float]] = []
     has_valid_sheet_border = False
@@ -3907,7 +4013,7 @@ def detect_items(
             # Check if this unread pill contour has actual interior digit ink (and is not in excluded tables/border)
             norm_sub_u, d_comps_u, _, u_style = _extract_clean_pill_digit_crop(gray, pb, str(pill.get("style") or "hollow"))
             has_interior_ink = (norm_sub_u is not None and len(d_comps_u) >= 1) or u_style in ("filled_endcaps", "filled")
-            if has_interior_ink and not _is_in_sheet_border_zone(pb, "1", gray.shape[:2], sheet_border, views, tokens, inner_frames):
+            if has_interior_ink and not _is_in_sheet_border_zone(pb, "1", gray.shape[:2], sheet_border, views, tokens, inner_frames, is_confirmed_pill=True):
                 b_class_u = _extract_pill_classification(pb, tokens, pill_style=u_style, legend=legend_info if isinstance(legend_info, dict) else None)
                 unread_pill_entries.append({
                     "pill": pill,
@@ -3920,7 +4026,7 @@ def detect_items(
             continue
         chosen_tok, b_num, pill_style = resolved
         raw_t = str(chosen_tok.get("text", "")).strip()
-        if _is_in_sheet_border_zone(pb, raw_t, gray.shape[:2], sheet_border, views, tokens, inner_frames):
+        if _is_in_sheet_border_zone(pb, raw_t, gray.shape[:2], sheet_border, views, tokens, inner_frames, is_confirmed_pill=True):
             continue
         b_class = _extract_pill_classification(pb, tokens, pill_style=pill_style, legend=legend_info if isinstance(legend_info, dict) else None)
         read_pill_entries.append({
@@ -4758,28 +4864,41 @@ def detect_items(
         ocy = by_o + bh_o / 2.0
         has_over_left = any(
             str(tk.get("text", "")).strip().upper() == "OVER"
-            and abs((tk["bbox"][1] + tk["bbox"][3] / 2.0) - ocy) <= max(16.0, bh_o)
+            and abs((tk["bbox"][1] + tk["bbox"][3] / 2.0) - ocy) <= max(8.0, 0.40 * bh_o)
             and -6.0 <= (bx_o - (tk["bbox"][0] + tk["bbox"][2])) <= 55.0
             for tk in tokens
         )
-        has_gage_below = any(
-            re.search(r"\bGAGE\s*BALLS?\b|\bGAGE\b|\bBALL\b", str(tk.get("text", "")).strip(), re.I)
-            and -4.0 <= (tk["bbox"][1] - (by_o + bh_o)) <= 38.0
-            and abs((tk["bbox"][0] + tk["bbox"][2] / 2.0) - ocx) <= max(110.0, bw_o * 1.5)
-            for tk in tokens
-        )
+        # Only match standalone 'GAGE BALL' below a small pin/ball value (NOT when 'OVER <val> GAUGE BALL' is a complete line below a large pulley OD!)
+        has_gage_below = False
+        m_small_ball = re.match(r"^\s*[Øgø⌀∅p]?\s*(\d+(?:[.,]\d+)?)\s*$", text)
+        if m_small_ball and float(m_small_ball.group(1).replace(",", ".")) <= 25.0:
+            has_gage_below = any(
+                re.search(r"\bGAU?GE\s*BALLS?\b|\bGAU?GE\b|\bBALL\b", str(tk.get("text", "")).strip(), re.I)
+                and -6.0 <= (tk["bbox"][1] - (by_o + bh_o)) <= 38.0
+                and abs((tk["bbox"][0] + tk["bbox"][2] / 2.0) - ocx) <= max(110.0, bw_o * 1.5)
+                and not any(
+                    str(ot.get("text", "")).strip().upper() == "OVER"
+                    and abs((ot["bbox"][1] + ot["bbox"][3] / 2.0) - (tk["bbox"][1] + tk["bbox"][3] / 2.0)) <= max(10.0, 0.50 * tk["bbox"][3])
+                    and abs(ot["bbox"][0] - tk["bbox"][0]) <= 260.0
+                    for ot in tokens
+                )
+                for tk in tokens
+            )
         if re.match(r"^\s*OVER\s+[Øgø⌀∅p]?\s*\d+(?:[.,]\d+)?", text, re.I) or (
-            re.match(r"^\s*[Øgø⌀∅p]?\s*\d+(?:[.,]\d+)?\s*$", text) and (has_over_left or has_gage_below)
+            re.match(r"^\s*[Øgø⌀∅p]?\s*\d+(?:[.,]\d+)?(?:\s*[±#+\-]\s*\d+(?:[.,]\d+)?)?\s*$", text)
+            and (has_over_left or has_gage_below)
         ):
             over_clean = re.sub(r"\bOVER\s+[gp](?=\d)", "OVER Ø", text.strip(), flags=re.I)
+            over_clean = re.sub(r"(?<=\d)\s*#\s*(?=\d)", "±", over_clean)
             if not over_clean.upper().startswith("OVER"):
                 over_clean = f"OVER {over_clean}"
             parent_it = next(
                 (
                     it for it in reversed(items)
                     if it.cls in ("diameter_dim", "linear_dim")
-                    and -4 <= (by_o - (it.bbox[1] + it.bbox[3])) <= 50
-                    and abs(ocx - (it.bbox[0] + it.bbox[2] / 2.0)) <= max(140, bw_o * 2)
+                    and by_o > it.bbox[1] + 2
+                    and -18 <= (by_o - (it.bbox[1] + it.bbox[3])) <= 55
+                    and abs(ocx - (it.bbox[0] + it.bbox[2] / 2.0)) <= max(165, bw_o * 2)
                 ),
                 None,
             )
@@ -4802,13 +4921,34 @@ def detect_items(
                 continue
         if _is_non_dimension_noise(text) and not allow_chamfer_c:
             continue
+        # Skip split '@6' count prefix when 'PLACES'/'PLS' sits directly to its right on the same row
+        if re.fullmatch(r"@\s*\d{1,3}", text.strip()):
+            bx_a, by_a, bw_a, bh_a = bbox
+            cy_a = by_a + bh_a / 2.0
+            if any(
+                re.fullmatch(r"PLACES?\.?|PLS\.?", str(tk.get("text", "")).strip(), re.I)
+                and abs((tk["bbox"][1] + tk["bbox"][3] / 2.0) - cy_a) <= max(12.0, 0.70 * bh_a)
+                and -6.0 <= (tk["bbox"][0] - (bx_a + bw_a)) <= max(55.0, 2.5 * bh_a)
+                for tk in tokens
+            ):
+                continue
         if re.fullmatch(r"\d+(?:[.,]\d+)?(?:\s*/\s*\d+)?", text.strip()):
             bx_s, by_s, bw_s, bh_s = bbox
+            cx_s = bx_s + bw_s / 2.0
             cy_s = by_s + bh_s / 2.0
             if any(
                 re.fullmatch(r"(?:SCALE|SHEET|REV\.?)", str(tk.get("text", "")).strip(), re.I)
-                and abs((tk["bbox"][1] + tk["bbox"][3] / 2.0) - cy_s) <= max(10.0, 0.65 * bh_s)
-                and 0.0 <= bx_s - (tk["bbox"][0] + tk["bbox"][2]) <= max(70.0, 2.4 * bh_s)
+                and (
+                    (
+                        abs((tk["bbox"][1] + tk["bbox"][3] / 2.0) - cy_s) <= max(14.0, 0.85 * bh_s)
+                        and -4.0 <= bx_s - (tk["bbox"][0] + tk["bbox"][2]) <= max(115.0, 4.0 * bh_s)
+                    )
+                    or (
+                        re.fullmatch(r"SCALE", str(tk.get("text", "")).strip(), re.I)
+                        and abs((tk["bbox"][0] + tk["bbox"][2] / 2.0) - cx_s) <= max(55.0, 1.8 * bw_s)
+                        and -4.0 <= by_s - (tk["bbox"][1] + tk["bbox"][3]) <= max(40.0, 1.8 * bh_s)
+                    )
+                )
                 for tk in tokens
             ):
                 continue
@@ -4820,7 +4960,10 @@ def detect_items(
             text_out = re.sub(r"(?<=[\d°])\s*#\s*(?=\d+(?:[.,]\d+)?)", " ±", text_out)
             text_out = re.sub(r"(?<=\d)\s*\*\s*(?=(?:0[.,]\d+|[.,]\d+))", "±", text_out)
             text_out = re.sub(r"^(\d+)\.0\.(\d{1,2})$", r"\1 +0/-0.\2", text_out)
-            text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)[@Qβ](?=\d|[.,]\d)", r"\1Ø", text_out)
+            if not re.search(r"\b(?:PLACES?|PLS\.?)\b", text_out, re.I):
+                text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)[@Qβ](?=\d|[.,]\d)", r"\1Ø", text_out)
+            else:
+                text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)[Qβ](?=\d|[.,]\d)", r"\1Ø", text_out)
             text_out = re.sub(r"^(\d+\s*[xX×]\s*)D(?=\d)", r"\1Ø", text_out)
             text_out = re.sub(r"^0(?=[1-9]\d*(?:[.,]\d+)?\s*(?:±|[+-]\s*\d))", "Ø", text_out)
             if pdim.get("type") == "linear" and not pdim.get("is_thickness") and not re.search(
@@ -4866,8 +5009,20 @@ def detect_items(
                 and re.fullmatch(r"\d+(?:[.,]\d+)?", text_out.strip())
             ):
                 continue
-            # Reject continuous CAD geometry corners hallucinated as bare single digits (e.g. '2')
-            if _is_geometry_hallucinated_single_digit(gray, bbox, text_out):
+            # Reject continuous CAD geometry corners hallucinated as bare single digits (e.g. '2'),
+            # unless a bracketed dual-unit token (e.g. '[.16]') sits directly beneath/beside it.
+            has_adj_dual_bracket = (
+                bool(re.fullmatch(r"[1-9]", text_out.strip()))
+                and any(
+                    (
+                        str(tk.get("text") or "").strip().startswith("[")
+                        or str(tk.get("text") or "").strip().endswith("]")
+                    )
+                    and _is_dual_proximity(bbox, tk["bbox"])[0]
+                    for tk in tokens
+                )
+            )
+            if not has_adj_dual_bracket and _is_geometry_hallucinated_single_digit(gray, bbox, text_out):
                 continue
             bcy_d = by_d + bh_d / 2.0
             nom_d = pdim.get("nominal")
@@ -5126,18 +5281,29 @@ def detect_items(
                 claimed_bboxes.append(list(low_tok2["bbox"]))
 
     # 3g-3. Attach "@6 PLACES" / "05 PLACES" and "IN ALL GROOVES / RADIALLY & LATERALLY" sub-lines directly underneath dimensions / GD&T
-    _places_re = re.compile(r"^[@0O]?\s*(\d{1,2})\s*PLACES?\.?$", re.I)
+    _places_re = re.compile(r"^[@0O]?\s*(\d{1,2})\s*(?:PLACES?|PLS)\.?$", re.I)
+    _subline_cands = sorted(
+        list(callouts) + list(tokens),
+        key=lambda t: (t["bbox"][1], t["bbox"][0]),
+    )
     for it in items:
         if it.in_ignored_view or it.cls in ("balloon", "note", "datum_label", "surface_finish"):
             continue
         ix, iy, iw, ih = [int(v) for v in it.bbox[:4]]
-        for tk in tokens:
+        for tk in _subline_cands:
             ts = str(tk.get("text") or "").strip()
             if not ts:
                 continue
             tb = [int(v) for v in tk["bbox"][:4]]
             tx, ty, tw, th = tb
-            if abs(tx - ix) > max(45, iw) or not (0 <= ty - (iy + ih) <= max(28, int(1.5 * ih))):
+            if ty <= iy + 2:
+                continue
+            v_gap = ty - (iy + ih)
+            h_center_diff = abs((tx + tw / 2.0) - (ix + iw / 2.0))
+            if (
+                h_center_diff > max(95.0, 1.35 * max(iw, tw))
+                or not (-max(14, int(0.55 * ih)) <= v_gap <= max(34, int(1.8 * ih)))
+            ):
                 continue
             m_pl = _places_re.fullmatch(ts)
             if m_pl and it.cls != "gdt_frame":
@@ -5146,19 +5312,26 @@ def detect_items(
                     it.parsed["qty"] = max(qty_pl, int(it.parsed.get("qty") or 1))
                     if f"{qty_pl} PLACES" not in it.text.upper():
                         it.text = f"{it.text} ({qty_pl} PLACES)"
+                        if isinstance(it.parsed, dict):
+                            it.parsed["raw_text"] = it.text
                     nx0, ny0 = min(ix, tx), min(iy, ty)
                     nx1, ny1 = max(ix + iw, tx + tw), max(iy + ih, ty + th)
                     it.bbox = [nx0, ny0, nx1 - nx0, ny1 - ny0]
                     ix, iy, iw, ih = it.bbox
                     claimed_bboxes.append(tb)
-            elif it.cls == "gdt_frame" and re.search(r"\b(?:IN\s*ALL|GROOVES|RADIALLY|LATERALLY|BOTH\s*SIDES)\b", re.sub(r"(?i)INALL", "IN ALL ", ts), re.I):
+            elif it.cls == "gdt_frame" and re.search(
+                r"\b(?:IN\s*ALL|GROOVES|RADIALLY|LATERALLY|BOTH\s*SIDES)\b",
+                re.sub(r"(?i)INALL", "IN ALL ", ts),
+                re.I,
+            ):
+                ts_norm = re.sub(r"(?i)\bINALL\b", "IN ALL", ts).strip()
                 nx0, ny0 = min(ix, tx), min(iy, ty)
                 nx1, ny1 = max(ix + iw, tx + tw), max(iy + ih, ty + th)
                 it.bbox = [nx0, ny0, nx1 - nx0, ny1 - ny0]
                 ix, iy, iw, ih = it.bbox
                 cur_gn = str(it.parsed.get("note") or "").strip()
-                if ts not in cur_gn:
-                    it.parsed["note"] = f"{cur_gn}; {ts}" if cur_gn else ts
+                if ts_norm.upper() not in cur_gn.upper():
+                    it.parsed["note"] = f"{cur_gn}; {ts_norm}" if cur_gn else ts_norm
                 claimed_bboxes.append(tb)
 
     # 3f. Also scan raw tokens for explicit bracketed/half-bracketed duals missed by callout merge, then attach to primary items
@@ -5288,11 +5461,249 @@ def detect_items(
                 dual_bbox=dc["bbox"],
             )
             claimed_bboxes.extend(dc["cluster_bboxes"])
+        else:
+            # 3f-rescue: Orphan bracketed dual token (e.g. "[.16]") whose small primary nominal ("4") directly above was missed by OCR.
+            # Crop directly above the dual bracket, run upscaled OCR (+ single-glyph rec fallback), and require exact unit conversion match!
+            dbx, dby, dbw, dbh = [int(v) for v in dc["bbox"][:4]]
+            if (
+                float(dv or 0.0) > 0.0
+                and dbw >= 14
+                and dbh >= 8
+                and not any(_bbox_contains_center(ex, dc["bbox"]) for ex in excluded_for_chars)
+                and not (notes_bbox and _bbox_contains_center(notes_bbox, dc["bbox"]))
+            ):
+                rx0 = max(0, dbx - max(18, int(0.45 * dbw)))
+                rx1 = min(gw_img, dbx + dbw + max(18, int(0.45 * dbw)))
+                ry0 = max(0, dby - max(42, int(2.4 * dbh)))
+                ry1 = max(ry0 + 6, dby + 2)
+                rcrop = gray[ry0:ry1, rx0:rx1]
+                if rcrop.size > 0 and rcrop.shape[0] >= 8 and rcrop.shape[1] >= 10 and int(np.sum(rcrop < 190)) >= 8:
+                    try:
+                        from inspection.ingest import _run_rapidocr, _run_rapidocr_rec_only
+                        cand_txts: list[tuple[str, float]] = []
+                        rup = cv2.resize(rcrop, None, fx=3.5, fy=3.5, interpolation=cv2.INTER_CUBIC)
+                        rpad = cv2.copyMakeBorder(rup, 22, 22, 22, 22, cv2.BORDER_CONSTANT, value=255)
+                        for rt in _run_rapidocr(cv2.cvtColor(rpad, cv2.COLOR_GRAY2BGR), page=1) or []:
+                            t_r = str(rt.get("text") or "").strip()
+                            if t_r:
+                                cand_txts.append((t_r, float(rt.get("confidence") or 0.78)))
+                        # Also isolate the tight dark ink blob centered above the bracket for single-digit recognition (e.g. '4')
+                        ink_m = (rcrop < 190).astype(np.uint8)
+                        n_cc_r, _, stats_r, cents_r = cv2.connectedComponentsWithStats(ink_m, connectivity=8)
+                        rc_mid_x = rcrop.shape[1] / 2.0
+                        glyph_ccs = []
+                        for ci in range(1, n_cc_r):
+                            cw_i = int(stats_r[ci, cv2.CC_STAT_WIDTH])
+                            ch_i = int(stats_r[ci, cv2.CC_STAT_HEIGHT])
+                            ca_i = int(stats_r[ci, cv2.CC_STAT_AREA])
+                            cx_i = int(stats_r[ci, cv2.CC_STAT_LEFT])
+                            cy_i = int(stats_r[ci, cv2.CC_STAT_TOP])
+                            if ca_i >= 8 and 3 <= cw_i <= int(0.85 * rcrop.shape[1]) and 6 <= ch_i <= max(36, int(1.6 * dbh)):
+                                if abs(float(cents_r[ci][0]) - rc_mid_x) <= max(28.0, 0.55 * dbw):
+                                    glyph_ccs.append((cx_i, cy_i, cx_i + cw_i, cy_i + ch_i))
+                        if glyph_ccs:
+                            gx0 = max(0, min(g[0] for g in glyph_ccs) - 3)
+                            gy0 = max(0, min(g[1] for g in glyph_ccs) - 3)
+                            gx1 = min(rcrop.shape[1], max(g[2] for g in glyph_ccs) + 3)
+                            gy1 = min(rcrop.shape[0], max(g[3] for g in glyph_ccs) + 3)
+                            gcrop = rcrop[gy0:gy1, gx0:gx1]
+                            if gcrop.size > 0 and gcrop.shape[0] >= 6 and gcrop.shape[1] >= 4:
+                                gup = cv2.resize(gcrop, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
+                                gpad = cv2.copyMakeBorder(gup, 18, 18, 18, 18, cv2.BORDER_CONSTANT, value=255)
+                                rec_txt, rec_conf = _run_rapidocr_rec_only(cv2.cvtColor(gpad, cv2.COLOR_GRAY2BGR))
+                                if rec_txt:
+                                    cand_txts.append((str(rec_txt).strip(), float(rec_conf or 0.78)))
+                        eff_alt_u = "mm" if default_unit == "in" else ("in" if default_unit in ("mm", "cm") else dc["dual"]["alt_unit"])
+                        for c_txt, c_conf in cand_txts:
+                            if c_conf < 0.55 or _is_non_dimension_noise(c_txt):
+                                continue
+                            p_resc = _parse_dimension_with_hole_depth(c_txt, default_unit=default_unit, general_tolerance=gen_tol)
+                            if p_resc is None or p_resc.get("nominal") is None:
+                                continue
+                            p_nom = float(p_resc["nominal"])
+                            p_u = str(p_resc.get("unit") or default_unit)
+                            p_dec = int(p_resc.get("decimals", 0))
+                            opp_u = "mm" if p_u == "in" else ("in" if p_u in ("mm", "cm") else eff_alt_u)
+                            ok_conv, _ = check_dual_unit_match(p_nom, p_u, p_dec, float(dv), opp_u, da_dec)
+                            if ok_conv:
+                                resc_box = [dbx, max(0, dby - max(22, int(1.3 * dbh))), dbw, max(16, int(1.25 * dbh))]
+                                _enrich_and_append(
+                                    cls=_map_dimension_type_to_class(p_resc),
+                                    bbox=resc_box,
+                                    text=c_txt,
+                                    conf=min(0.88, c_conf),
+                                    source="ocr_dual_rescue",
+                                    parsed=p_resc,
+                                )
+                                _apply_dual_to_item(
+                                    items[-1],
+                                    dc["dual"]["alt_value"],
+                                    opp_u,
+                                    dc["dual"]["decimals"],
+                                    bracket_damaged=bool(dc["dual"].get("bracket_damaged")),
+                                    dual_bbox=dc["bbox"],
+                                )
+                                claimed_bboxes.extend(dc["cluster_bboxes"])
+                                break
+                    except Exception:
+                        pass
 
     # ------------------------------------------------------------------
     # Pass 4: Notes from Stage 2 `notes_area["numbered_notes"]` & `inner_notes`
     # ------------------------------------------------------------------
+    def _clean_proe_note_text(s_raw: str) -> str:
+        s_out = re.sub(r"(?<=[\d°a-zA-Z])\s*#\s*(?=\d+(?:[.,]\d+)?)", " ±", s_raw)
+        s_out = re.sub(r"(?<=\d)\s*\$(?=\s|$|[.,;:])", "°", s_out)
+        s_out = re.sub(r"\b(DRILL|REAM|BORE|TAP)\s+[nN]\s*(?=\d)", r"\1 Ø", s_out, flags=re.I)
+        return re.sub(r"\s+", " ", s_out).strip()
+
+    def _order_tokens_as_lines(tok_list: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+        if not tok_list:
+            return []
+        ordered = sorted(tok_list, key=lambda t: (t["bbox"][1] + t["bbox"][3] / 2.0, t["bbox"][0]))
+        grouped_l: list[list[dict[str, Any]]] = []
+        for tk in ordered:
+            tcy = tk["bbox"][1] + tk["bbox"][3] / 2.0
+            th = max(8.0, float(tk["bbox"][3]))
+            if grouped_l:
+                prev_l = grouped_l[-1]
+                pcy = sum(p["bbox"][1] + p["bbox"][3] / 2.0 for p in prev_l) / len(prev_l)
+                ph = max(8.0, max(float(p["bbox"][3]) for p in prev_l))
+                if abs(tcy - pcy) <= 0.48 * max(th, ph):
+                    prev_l.append(tk)
+                    continue
+            grouped_l.append([tk])
+        for ln in grouped_l:
+            ln.sort(key=lambda t: t["bbox"][0])
+        return grouped_l
+
     pill_balloons_for_notes = [it for it in items if it.cls == "balloon" and not it.in_ignored_view]
+    _view_hdr_only_re = re.compile(
+        r"^(?:SCALE\s+\d+\s*:\s*\d+|(?:SECTION|DETAIL|VIEW)\s+[A-Z0-9]{1,3}(?:\s*[-–/]\s*[A-Z0-9]{1,3})?(?:\s+SCALE\s+\d+\s*:\s*\d+)?|群[细釉糖細])$",
+        re.I,
+    )
+    accepted_note_bboxes: list[list[int]] = []
+    claimed_note_pill_ids: set[str] = set()
+    balloon_guided_note_regions: list[list[int]] = []
+
+    # Pass 4-pre: Balloon-guided note grouping.
+    # When >= 2 printed balloons form a vertical column along the left margin of a notes region,
+    # group all non-header note tokens into one clean band per balloon instead of relying on brittle
+    # line-gap heuristics that split multi-line notes or merge adjacent notes.
+    _candidate_note_regions: list[list[int]] = []
+    if notes_bbox and len(notes_bbox) >= 4:
+        _candidate_note_regions.append([int(v) for v in notes_bbox[:4]])
+    if has_real_inner_notes and inner_notes_bbox and len(inner_notes_bbox) >= 4:
+        _in_w0, _in_h0 = int(inner_notes_bbox[2]), int(inner_notes_bbox[3])
+        if not (_in_w0 > 0.35 * gray.shape[1] and _in_h0 > 0.30 * gray.shape[0]):
+            _candidate_note_regions.append([int(v) for v in inner_notes_bbox[:4]])
+
+    for nb_reg in _candidate_note_regions:
+        rx, ry, rw, rh = nb_reg
+        col_pills = [
+            pb for pb in pill_balloons_for_notes
+            if pb.id not in claimed_note_pill_ids
+            and (rx - max(130.0, 2.5 * pb.bbox[2])) <= (pb.bbox[0] + pb.bbox[2] / 2.0) <= (rx + max(180.0, 0.28 * rw))
+            and (ry - 24.0) <= (pb.bbox[1] + pb.bbox[3] / 2.0) <= (ry + rh + 24.0)
+        ]
+        if len(col_pills) >= 2:
+            med_cx = float(np.median([pb.bbox[0] + pb.bbox[2] / 2.0 for pb in col_pills]))
+            med_bw = float(np.median([pb.bbox[2] for pb in col_pills]))
+            col_pills = [
+                pb for pb in col_pills
+                if abs((pb.bbox[0] + pb.bbox[2] / 2.0) - med_cx) <= max(55.0, 1.15 * med_bw)
+            ]
+        if len(col_pills) < 2:
+            continue
+        col_pills.sort(key=lambda pb: pb.bbox[1])
+        # Collect all candidate non-balloon tokens inside this notes region (excluding TB/rev/part tables)
+        reg_toks = [
+            tk for tk in tokens
+            if (rx - 10) <= (tk["bbox"][0] + tk["bbox"][2] / 2.0) <= (rx + rw + 40)
+            and (ry - 16) <= (tk["bbox"][1] + tk["bbox"][3] / 2.0) <= (ry + rh + 24)
+            and not any(_bbox_contains_center(ex, tk["bbox"]) for ex in excluded_for_chars)
+            and not any(_bbox_contains_center(pb.bbox, tk["bbox"], pad=5.0) for pb in pill_balloons_for_notes)
+        ]
+        emitted_in_reg = 0
+        for pi_idx, pb_it in enumerate(col_pills):
+            px_b, py_b, pw_b, ph_b = pb_it.bbox
+            band_y0 = py_b - max(8, int(0.45 * ph_b))
+            if pi_idx + 1 < len(col_pills):
+                nxt_p = col_pills[pi_idx + 1]
+                band_y1 = nxt_p.bbox[1] - max(4, int(0.28 * nxt_p.bbox[3]))
+            else:
+                band_y1 = ry + rh + 20
+            band_toks = [
+                tk for tk in reg_toks
+                if (tk["bbox"][0] + tk["bbox"][2] / 2.0) >= (px_b + pw_b - 6.0)
+                and band_y0 <= (tk["bbox"][1] + tk["bbox"][3] / 2.0) <= band_y1
+            ]
+            # Remove pure "NOTES:" header tokens sitting above/at the top of the first note
+            band_toks = [
+                tk for tk in band_toks
+                if not re.fullmatch(r"(?:GENERAL\s+)?NOTES?\s*[:.]?", str(tk.get("text") or "").strip(), re.I)
+            ]
+            if not band_toks:
+                continue
+            band_lines = _order_tokens_as_lines(band_toks)
+            # For the last pill in the column, stop before any large vertical blank gap (e.g. sheet footer)
+            if pi_idx + 1 == len(col_pills) and len(band_lines) >= 2:
+                trimmed_lines = [band_lines[0]]
+                for ln_cur in band_lines[1:]:
+                    prev_y1 = max(t["bbox"][1] + t["bbox"][3] for t in trimmed_lines[-1])
+                    prev_h = max(12, max(t["bbox"][3] for t in trimmed_lines[-1]))
+                    cur_y0 = min(t["bbox"][1] for t in ln_cur)
+                    if (cur_y0 - prev_y1) > max(68, int(3.2 * prev_h)):
+                        break
+                    trimmed_lines.append(ln_cur)
+                band_lines = trimmed_lines
+            kept_toks = [t for ln in band_lines for t in ln]
+            raw_ntxt = " ".join(
+                " ".join(str(t.get("text") or "").strip() for t in ln if str(t.get("text") or "").strip())
+                for ln in band_lines
+            )
+            ntext_clean = _clean_proe_note_text(raw_ntxt)
+            ntext_clean = re.sub(r"^\s*(?:GENERAL\s+)?NOTES?\s*[:.]?\s*", "", ntext_clean, flags=re.I).strip()
+            # Strip leading bullet/index token ONLY when it duplicates the balloon number or looks like "1." / "1)"
+            if pb_it.balloon_number is not None:
+                ntext_clean = re.sub(rf"^\s*{re.escape(str(pb_it.balloon_number))}\s*[.):\-]\s*", "", ntext_clean).strip()
+            if sum(ch.isalnum() for ch in ntext_clean) < 3:
+                continue
+            nx0 = min(int(t["bbox"][0]) for t in kept_toks)
+            ny0 = min(int(t["bbox"][1]) for t in kept_toks)
+            nx1 = max(int(t["bbox"][0] + t["bbox"][2]) for t in kept_toks)
+            ny1 = max(int(t["bbox"][1] + t["bbox"][3]) for t in kept_toks)
+            n_box = [nx0, ny0, max(4, nx1 - nx0), max(4, ny1 - ny0)]
+            note_parsed: dict[str, Any] = {
+                "note_number": pb_it.balloon_number,
+                "text": ntext_clean,
+            }
+            if "number_inferred_from_sequence" in pb_it.validation_flags:
+                note_parsed["inferred_from_sequence"] = True
+                note_parsed["note"] = "number inferred from sequence"
+                note_parsed["needs_review"] = True
+            _enrich_and_append(
+                cls="note",
+                bbox=n_box,
+                text=ntext_clean,
+                conf=0.92,
+                source=_rule_source_label(tokens, n_box),
+                parsed=note_parsed,
+                balloon_number=pb_it.balloon_number,
+                balloon_source="existing" if pb_it.balloon_number is not None else None,
+            )
+            if "number_inferred_from_sequence" in pb_it.validation_flags:
+                if "number_inferred_from_sequence" not in items[-1].validation_flags:
+                    items[-1].validation_flags.append("number_inferred_from_sequence")
+                if "number inferred from sequence" not in items[-1].validation_messages:
+                    items[-1].validation_messages.append("number inferred from sequence")
+                items[-1].needs_review = True
+            claimed_note_pill_ids.add(pb_it.id)
+            accepted_note_bboxes.append(n_box)
+            emitted_in_reg += 1
+        if emitted_in_reg >= 2:
+            balloon_guided_note_regions.append(nb_reg)
+
     raw_note_entries = (
         list(notes_area.get("numbered_notes") or [])
         + list(inner_notes_area.get("numbered_notes") or [])
@@ -5306,20 +5717,16 @@ def detect_items(
             -len(str(e.get("text") or "")),
         ),
     )
-    _view_hdr_only_re = re.compile(
-        r"^(?:SCALE\s+\d+\s*:\s*\d+|(?:SECTION|DETAIL|VIEW)\s+[A-Z0-9]{1,3}(?:\s*[-–/]\s*[A-Z0-9]{1,3})?(?:\s+SCALE\s+\d+\s*:\s*\d+)?|群[细釉糖細])$",
-        re.I,
-    )
-    accepted_note_bboxes: list[list[int]] = []
-    claimed_note_pill_ids: set[str] = set()
     for note_entry in all_note_entries:
         nb = note_entry.get("bbox")
-        ntext = str(note_entry.get("text", "")).strip()
+        ntext = _clean_proe_note_text(str(note_entry.get("text", "")).strip())
         if not nb or not ntext:
             continue
         if _view_hdr_only_re.fullmatch(" ".join(ntext.split())):
             continue
         bbox = [int(v) for v in nb[:4]]
+        if any(_bbox_contains_center(bg_r, bbox, pad=12.0) for bg_r in balloon_guided_note_regions):
+            continue
         if any(_bbox_iou_xywh(bbox, cb) > 0.45 for cb in claimed_bboxes):
             continue
         # Skip overlapping sub-row/duplicate OCR note fragments contained inside an already-accepted note box
@@ -5381,131 +5788,12 @@ def detect_items(
                 items[-1].validation_messages.append("number inferred from sequence")
             items[-1].needs_review = True
 
-    # Pass 4b: Recover balloon-pointed row notes / prose callouts where the number is inside a pill
-    # immediately left of an unclaimed text line (e.g. "MATERIAL : ...", "COATING/PAINT NOT ALLOWED")
-    balloon_items_snapshot = [it for it in items if it.cls == "balloon" and not it.in_ignored_view]
-    for b_it in balloon_items_snapshot:
-        bx, by, bw, bh = b_it.bbox
-        bcy = by + bh / 2.0
-        # Skip if there is already a non-balloon detected item immediately to the right on the same row
-        has_right_target = any(
-            other.cls != "balloon"
-            and -14.0 <= (other.bbox[0] - (bx + bw)) <= max(180.0, 4.0 * bw)
-            and abs((other.bbox[1] + other.bbox[3] / 2.0) - bcy) <= max(20.0, 0.90 * bh)
-            for other in items
-        )
-        if has_right_target:
-            continue
-        row_toks = [
-            t for t in tokens
-            if (bx + bw - 6.0) <= t["bbox"][0]
-            and abs((t["bbox"][1] + t["bbox"][3] / 2.0) - bcy) <= max(16.0, 0.80 * bh)
-            and not any(_bbox_contains_center(ex, t["bbox"]) for ex in excluded_for_chars)
-            and not any(_bbox_contains_center(cb, t["bbox"], pad=2.0) for cb in claimed_bboxes)
-            and not any(
-                other_b.cls == "balloon" and _bbox_contains_center(other_b.bbox, t["bbox"], pad=4.0)
-                for other_b in balloon_items_snapshot
-            )
-        ]
-        if not row_toks:
-            row_toks = [
-                t for t in tokens
-                if t["bbox"][0] + t["bbox"][2] <= bx + 6.0
-                and bx - (t["bbox"][0] + t["bbox"][2]) <= max(125.0, 2.8 * bw)
-                and abs((t["bbox"][1] + t["bbox"][3] / 2.0) - bcy) <= max(16.0, 0.80 * bh)
-                and not any(_bbox_contains_center(ex, t["bbox"]) for ex in excluded_for_chars)
-                and not any(_bbox_contains_center(cb, t["bbox"], pad=2.0) for cb in claimed_bboxes)
-                and not any(
-                    other_b.cls == "balloon" and _bbox_contains_center(other_b.bbox, t["bbox"], pad=4.0)
-                    for other_b in balloon_items_snapshot
-                )
-            ]
-        if not row_toks:
-            continue
-        row_toks.sort(key=lambda t: t["bbox"][0])
-        is_right_of_balloon = row_toks[0]["bbox"][0] >= bx + bw - 6.0
-        if is_right_of_balloon:
-            if (row_toks[0]["bbox"][0] - (bx + bw)) > max(125.0, 2.8 * bw):
-                continue
-            chained = [row_toks[0]]
-            cur_x1 = row_toks[0]["bbox"][0] + row_toks[0]["bbox"][2]
-            row_iter = row_toks[1:]
-        else:
-            if bx - (row_toks[-1]["bbox"][0] + row_toks[-1]["bbox"][2]) > max(125.0, 2.8 * bw):
-                continue
-            chained = [row_toks[-1]]
-            cur_x1 = row_toks[-1]["bbox"][0]
-            row_iter = list(reversed(row_toks[:-1]))
-        for rt in row_iter:
-            gap = rt["bbox"][0] - cur_x1 if is_right_of_balloon else cur_x1 - (rt["bbox"][0] + rt["bbox"][2])
-            if gap > max(65.0, 3.2 * bh):
-                break
-            if any(
-                ob.cls == "balloon"
-                and abs((ob.bbox[1] + ob.bbox[3] / 2.0) - bcy) <= max(18.0, 0.85 * bh)
-                and (
-                    cur_x1 - 4.0 <= ob.bbox[0] <= rt["bbox"][0] + 4.0
-                    if is_right_of_balloon
-                    else rt["bbox"][0] - 4.0 <= ob.bbox[0] <= cur_x1 + 4.0
-                )
-                for ob in balloon_items_snapshot
-            ):
-                break
-            chained.append(rt)
-            cur_x1 = max(cur_x1, rt["bbox"][0] + rt["bbox"][2]) if is_right_of_balloon else rt["bbox"][0]
-        if not is_right_of_balloon:
-            chained.reverse()
-        line_txt = " ".join(str(t.get("text", "")).strip() for t in chained if str(t.get("text", "")).strip()).strip()
-        line_txt = re.sub(r"^\s*(?:GENERAL\s+)?NOTES\s*[:.]?\s*", "", line_txt, flags=re.I).strip()
-        if re.fullmatch(r"(?:APPROVED|CHECKED|DRAWN|STAND|APPR\.?|DATE|SCALE|PRODUCTION|PROTOTYPE|RELEASE)", line_txt, re.I) or re.fullmatch(r"SCALE\s+[0-9Il|]+\s*:\s*[0-9Il|]+", line_txt, re.I):
-            continue
-        if sum(ch.isalpha() for ch in line_txt) >= 4 and not _view_hdr_only_re.fullmatch(" ".join(line_txt.split())):
-            nx0 = min(t["bbox"][0] for t in chained)
-            ny0 = min(t["bbox"][1] for t in chained)
-            nx1 = max(t["bbox"][0] + t["bbox"][2] for t in chained)
-            ny1 = max(t["bbox"][1] + t["bbox"][3] for t in chained)
-            # Absorb tightly-aligned wrapped prose continuation lines directly beneath (e.g. 'IT SHOULD BE VISIBLE & LEGIBLE')
-            last_line_h = max(t["bbox"][3] for t in chained)
-            while True:
-                added_cont = False
-                continuation_line_y = ny1
-                for ct in sorted(tokens, key=lambda t: (t["bbox"][1], t["bbox"][0])):
-                    ct_txt = str(ct.get("text") or "").strip()
-                    if not ct_txt or not any(ch.isalpha() for ch in ct_txt):
-                        continue
-                    cb = ct["bbox"]
-                    dy_c = cb[1] - continuation_line_y
-                    if 0 <= dy_c <= max(14, int(0.8 * last_line_h)) and (nx0 - 35 <= cb[0] <= nx1 + 10):
-                        if any(_bbox_contains_center(ex, cb) for ex in excluded_for_chars) or any(_bbox_contains_center(cl, cb, pad=2.0) for cl in claimed_bboxes):
-                            continue
-                        if any(ob.cls == "balloon" and _bbox_contains_center(ob.bbox, cb, pad=4.0) for ob in balloon_items_snapshot):
-                            continue
-                        line_txt = f"{line_txt} {ct_txt}".strip()
-                        nx0, ny0 = min(nx0, cb[0]), min(ny0, cb[1])
-                        nx1, ny1 = max(nx1, cb[0] + cb[2]), max(ny1, cb[1] + cb[3])
-                        last_line_h = max(last_line_h, cb[3])
-                        added_cont = True
-                if not added_cont:
-                    break
-            nb_box = [int(nx0), int(ny0), max(4, int(nx1 - nx0)), max(4, int(ny1 - ny0))]
-            _enrich_and_append(
-                cls="note",
-                bbox=nb_box,
-                text=line_txt,
-                conf=0.88,
-                source=_rule_source_label(tokens, nb_box),
-                parsed={"note_number": b_it.balloon_number, "text": line_txt},
-                balloon_number=b_it.balloon_number,
-                balloon_source="existing" if b_it.balloon_number is not None else None,
-            )
-
-    # Pass 4c: Extract BOM / Part Table data rows cleanly so every part-table entry on the sheet is represented
+    # Pass 4c (run before 4b so BOM row pills are cleanly claimed first): Extract BOM / Part Table data rows
     part_tbl = layout.get("part_table") if isinstance(layout.get("part_table"), dict) else None
     pt_box = part_tbl.get("bbox") if part_tbl else None
     if pt_box and len(pt_box) >= 4:
         ptx, pty, ptw, pth = [int(v) for v in pt_box[:4]]
         if ptw >= 120 and pth >= 45:
-            # Find horizontal grid lines across the left/description columns inside part_table (rightmost column may span rows)
             x_sl0, x_sl1 = max(0, ptx + 6), min(gray.shape[1], ptx + int(0.65 * ptw))
             y_sl0, y_sl1 = max(0, pty), min(gray.shape[0], pty + pth)
             h_ys: list[int] = [y_sl0]
@@ -5524,17 +5812,17 @@ def detect_items(
                 and pty - 4 <= (t["bbox"][1] + t["bbox"][3] / 2.0) <= pty + pth + 4
             ]
             for ry0, ry1 in row_bands:
-                row_t = sorted(
-                    [t for t in pt_toks if ry0 - 3 <= (t["bbox"][1] + t["bbox"][3] / 2.0) <= ry1 + 3],
-                    key=lambda t: (t["bbox"][0], t["bbox"][1]),
-                )
-                row_txt = " ".join(str(t.get("text") or "").strip() for t in row_t if str(t.get("text") or "").strip()).strip()
-                # Skip table column header row
+                row_t = [t for t in pt_toks if ry0 - 3 <= (t["bbox"][1] + t["bbox"][3] / 2.0) <= ry1 + 3]
+                # Order left-to-right across visual lines inside each row (prevents multi-line cells interleaving)
+                row_lines = _order_tokens_as_lines(row_t)
+                row_txt = " ".join(
+                    " ".join(str(t.get("text") or "").strip() for t in ln if str(t.get("text") or "").strip())
+                    for ln in row_lines
+                ).strip()
                 if re.search(r"\b(?:S\.?\s*NO|ITEM|PART\s*NO|DESCRIPTION)\b", row_txt, re.I) and re.search(
                     r"(?:QTY|MATERIAL|WEIGHT|SURFACE\s*FINISH|FINISH|COMMENTS)", row_txt, re.I
                 ):
                     continue
-                # If description/material/weight columns in this row band missed OCR tokens, rescue via row crop OCR
                 has_desc = any(t["bbox"][0] <= ptx + 0.45 * ptw and sum(ch.isalpha() for ch in str(t.get("text") or "")) >= 4 for t in row_t)
                 has_cols = bool(re.search(r"\b(?:EN\d+\w*|SAE|ANSI|SS\d*|0\.\d+)\b", row_txt, re.I))
                 if not has_desc or not has_cols:
@@ -5556,14 +5844,349 @@ def detect_items(
                 if sum(ch.isalnum() for ch in row_txt) < 4:
                     continue
                 r_box = [ptx + 3, ry0 + 2, max(20, ptw - 6), max(12, ry1 - ry0 - 4)]
+                matched_bom_pill: Optional[DetectedItem] = None
+                best_bp_d = float("inf")
+                for pb_it in pill_balloons_for_notes:
+                    if pb_it.id in claimed_note_pill_ids:
+                        continue
+                    bx_p, by_p, bw_p, bh_p = pb_it.bbox
+                    bcy_p = by_p + bh_p / 2.0
+                    dx_bp = r_box[0] - (bx_p + bw_p)
+                    if -20.0 <= dx_bp <= max(140.0, 2.8 * bw_p) and (ry0 - 4.0) <= bcy_p <= (ry1 + 4.0):
+                        if abs(dx_bp) < best_bp_d:
+                            best_bp_d = abs(dx_bp)
+                            matched_bom_pill = pb_it
+                if matched_bom_pill is not None:
+                    claimed_note_pill_ids.add(matched_bom_pill.id)
+                bom_bnum = matched_bom_pill.balloon_number if matched_bom_pill is not None else None
                 _enrich_and_append(
                     cls="note",
                     bbox=r_box,
                     text=row_txt,
                     conf=0.88,
                     source=_rule_source_label(tokens, r_box),
-                    parsed={"is_bom_row": True, "text": row_txt},
+                    parsed={
+                        "is_bom_row": True,
+                        "text": row_txt,
+                        **({"note_number": bom_bnum} if bom_bnum is not None else {}),
+                    },
+                    balloon_number=bom_bnum,
+                    balloon_source="existing" if bom_bnum is not None else None,
                 )
+
+    # Pass 4b: Recover balloon-pointed prose callouts AND multi-line engineering specification blocks
+    # (e.g. "AREA FOR ASSEMBLY DATE CODE & ...", or multi-line "BUSH HALF OF HOLE ... DRILL Ø9.5 ... PCD 54±0.2")
+    balloon_items_snapshot = [it for it in items if it.cls == "balloon" and not it.in_ignored_view]
+    items_to_remove_4b: set[str] = set()
+    for b_it in balloon_items_snapshot:
+        if b_it.id in claimed_note_pill_ids:
+            continue
+        bx, by, bw, bh = b_it.bbox
+        bcy = by + bh / 2.0
+        # Check if there is already a simple single-line non-balloon item immediately right/left of this balloon
+        # (do NOT skip if it's part of a multi-line engineering prose+spec paragraph like BUSH HALF OF HOLE...)
+        direct_right_items = [
+            other for other in items
+            if other.id not in items_to_remove_4b
+            and other.cls != "balloon"
+            and not other.in_ignored_view
+            and -14.0 <= (other.bbox[0] - (bx + bw)) <= max(180.0, 4.0 * bw)
+            and abs((other.bbox[1] + other.bbox[3] / 2.0) - bcy) <= max(20.0, 0.90 * bh)
+        ]
+        if direct_right_items:
+            continue
+        # Search tokens on the balloon's horizontal row (tight vertical tolerance so stacked lines don't interleave).
+        # Filter only the NEAREST token by max_gap_px, then chain the full contiguous line so wide left-aligned
+        # callout lines (e.g. 'BUSH HALF OF HOLE THREADED THRU') are never truncated.
+        def _find_seed_row(allow_claimed: bool, max_gap_px: float) -> tuple[list[dict[str, Any]], bool]:
+            for is_right in (True, False):
+                cands_r = []
+                for t in tokens:
+                    tb = t["bbox"]
+                    tcy = tb[1] + tb[3] / 2.0
+                    if abs(tcy - bcy) > max(12.0, 0.62 * max(bh, tb[3])):
+                        continue
+                    if is_right:
+                        if tb[0] < bx + bw - 6.0:
+                            continue
+                    else:
+                        if tb[0] + tb[2] > bx + 6.0:
+                            continue
+                    if any(_bbox_contains_center(ex, tb) for ex in excluded_for_chars):
+                        continue
+                    if not allow_claimed and any(_bbox_contains_center(cb, tb, pad=2.0) for cb in claimed_bboxes):
+                        continue
+                    if any(ob.cls == "balloon" and _bbox_contains_center(ob.bbox, tb, pad=4.0) for ob in balloon_items_snapshot):
+                        continue
+                    cands_r.append(t)
+                if not cands_r:
+                    continue
+                seed_lines = _order_tokens_as_lines(cands_r)
+                best_ln = min(
+                    seed_lines,
+                    key=lambda ln: abs((sum(t["bbox"][1] + t["bbox"][3] / 2.0 for t in ln) / len(ln)) - bcy),
+                )
+                # Enforce max_gap_px strictly on the token closest to the balloon, then chain all contiguous words on that line
+                if is_right:
+                    if (best_ln[0]["bbox"][0] - (bx + bw)) > max_gap_px:
+                        continue
+                    chained = [best_ln[0]]
+                    cur_edge = best_ln[0]["bbox"][0] + best_ln[0]["bbox"][2]
+                    for rt in best_ln[1:]:
+                        if (rt["bbox"][0] - cur_edge) > max(65.0, 3.2 * bh):
+                            break
+                        if any(
+                            ob.cls == "balloon"
+                            and abs((ob.bbox[1] + ob.bbox[3] / 2.0) - bcy) <= max(18.0, 0.85 * bh)
+                            and cur_edge - 4.0 <= ob.bbox[0] <= rt["bbox"][0] + 4.0
+                            for ob in balloon_items_snapshot
+                        ):
+                            break
+                        chained.append(rt)
+                        cur_edge = max(cur_edge, rt["bbox"][0] + rt["bbox"][2])
+                else:
+                    if (bx - (best_ln[-1]["bbox"][0] + best_ln[-1]["bbox"][2])) > max_gap_px:
+                        continue
+                    chained = [best_ln[-1]]
+                    cur_edge = best_ln[-1]["bbox"][0]
+                    for rt in reversed(best_ln[:-1]):
+                        if (cur_edge - (rt["bbox"][0] + rt["bbox"][2])) > max(65.0, 3.2 * bh):
+                            break
+                        if any(
+                            ob.cls == "balloon"
+                            and abs((ob.bbox[1] + ob.bbox[3] / 2.0) - bcy) <= max(18.0, 0.85 * bh)
+                            and rt["bbox"][0] - 4.0 <= ob.bbox[0] <= cur_edge + 4.0
+                            for ob in balloon_items_snapshot
+                        ):
+                            break
+                        chained.append(rt)
+                        cur_edge = min(cur_edge, rt["bbox"][0])
+                    chained.reverse()
+                blk_x0 = min(bx + bw, chained[0]["bbox"][0]) if is_right else min(chained[-1]["bbox"][0] + chained[-1]["bbox"][2], bx)
+                blk_x1 = max(bx + bw, chained[0]["bbox"][0]) if is_right else max(chained[-1]["bbox"][0] + chained[-1]["bbox"][2], bx)
+                if any(
+                    ob is not b_it
+                    and abs((ob.bbox[1] + ob.bbox[3] / 2.0) - bcy) <= max(20.0, 0.9 * bh)
+                    and blk_x0 + 4.0 <= (ob.bbox[0] + ob.bbox[2] / 2.0) <= blk_x1 - 4.0
+                    for ob in balloon_items_snapshot
+                ):
+                    continue
+                return chained, is_right
+            return [], True
+
+        # First try unclaimed prose lines within normal stub distance; then allow wider gap (up to 280px)
+        # ONLY for multi-line engineering prose paragraphs pointed to by a horizontal leader (e.g. Balloons 13 & 15)
+        chained, is_right_of_balloon = _find_seed_row(allow_claimed=False, max_gap_px=max(135.0, 2.8 * bw))
+        allow_multiline_consolidation = False
+        if not chained:
+            chained_w, is_right_w = _find_seed_row(allow_claimed=True, max_gap_px=max(280.0, 4.6 * bw))
+            if chained_w:
+                cand_ltxt = _clean_proe_note_text(" ".join(str(t.get("text") or "").strip() for t in chained_w))
+                if len(re.findall(r"[A-Za-z]{3,}", cand_ltxt)) >= 2:
+                    chained, is_right_of_balloon = chained_w, is_right_w
+                    allow_multiline_consolidation = True
+        else:
+            # If the unclaimed seed sits on a row that also has claimed tokens immediately to its left/right
+            # (e.g. Balloon 15 sitting right of 'HUB HALF OF HOLE THREADED THRU'), expand across the full visual row
+            # when checking for multi-line block consolidation so the left edge isn't clipped!
+            chained_full, _ = _find_seed_row(allow_claimed=True, max_gap_px=max(280.0, 4.6 * bw))
+            if chained_full and len(chained_full) > len(chained):
+                full_seed_x0 = min(int(t["bbox"][0]) for t in chained_full)
+                cur_seed_x0 = min(int(t["bbox"][0]) for t in chained)
+                if full_seed_x0 < cur_seed_x0 - 30:
+                    chained = chained_full
+        if not chained:
+            continue
+
+        seed_txt = _clean_proe_note_text(" ".join(str(t.get("text", "")).strip() for t in chained if str(t.get("text", "")).strip()))
+        seed_txt = re.sub(r"^\s*(?:GENERAL\s+)?NOTES\s*[:.]?\s*", "", seed_txt, flags=re.I).strip()
+        if re.fullmatch(r"(?:APPROVED|CHECKED|DRAWN|STAND|APPR\.?|DATE|SCALE|PRODUCTION|PROTOTYPE|RELEASE)", seed_txt, re.I) or re.fullmatch(r"SCALE\s+[0-9Il|]+\s*:\s*[0-9Il|]+", seed_txt, re.I):
+            continue
+        if sum(ch.isalpha() for ch in seed_txt) < 4 or _view_hdr_only_re.fullmatch(" ".join(seed_txt.split())):
+            continue
+
+        # Collect tightly-aligned continuation lines BOTH ABOVE and BELOW the seed line!
+        # Group all candidate tokens in the horizontal band around the seed line into visual lines first.
+        nx0 = min(int(t["bbox"][0]) for t in chained)
+        ny0 = min(int(t["bbox"][1]) for t in chained)
+        nx1 = max(int(t["bbox"][0] + t["bbox"][2]) for t in chained)
+        ny1 = max(int(t["bbox"][1] + t["bbox"][3]) for t in chained)
+        seed_h = max(12, max(int(t["bbox"][3]) for t in chained))
+        seed_cy = (ny0 + ny1) / 2.0
+
+        # Check whether neighboring lines directly above/below contain prose lines (multi-line block)
+        def _gather_aligned_block(include_claimed: bool) -> list[list[dict[str, Any]]]:
+            cand_pool = [
+                t for t in tokens
+                if (nx0 - 45) <= t["bbox"][0] <= (nx1 + 260)
+                and (ny0 - 260) <= t["bbox"][1] <= (ny1 + 260)
+                and not any(_bbox_contains_center(ex, t["bbox"]) for ex in excluded_for_chars)
+                and (include_claimed or not any(_bbox_contains_center(cl, t["bbox"], pad=2.0) for cl in claimed_bboxes))
+                and not any(ob.cls == "balloon" and _bbox_contains_center(ob.bbox, t["bbox"], pad=4.0) for ob in balloon_items_snapshot)
+            ]
+            if not cand_pool:
+                return [list(chained)]
+            all_vlines = _order_tokens_as_lines(cand_pool)
+            # Keep only tokens on each visual line that stay horizontally contiguous with the paragraph's x-range
+            filtered_vlines: list[list[dict[str, Any]]] = []
+            for ln in all_vlines:
+                sub = [t for t in ln if (nx0 - 45) <= t["bbox"][0] <= (nx1 + 220)]
+                if not sub:
+                    continue
+                # Stop at large horizontal gaps from the block's left anchor so unrelated callouts on the same row aren't pulled in
+                sub.sort(key=lambda t: t["bbox"][0])
+                kept_sub = [sub[0]]
+                for st in sub[1:]:
+                    if (st["bbox"][0] - (kept_sub[-1]["bbox"][0] + kept_sub[-1]["bbox"][2])) > max(70.0, 2.4 * max(seed_h, st["bbox"][3])):
+                        break
+                    kept_sub.append(st)
+                # Left edge must be roughly aligned with the block's left margin (or centered for marking labels)
+                lx0 = kept_sub[0]["bbox"][0]
+                lx1 = kept_sub[-1]["bbox"][0] + kept_sub[-1]["bbox"][2]
+                if lx0 <= nx1 + 15 and lx1 >= nx0 - 15 and abs(lx0 - nx0) <= max(180, int(0.65 * max(nx1 - nx0, 120))):
+                    txt_l = " ".join(str(t.get("text") or "").strip() for t in kept_sub)
+                    if sum(ch.isalpha() for ch in txt_l) >= 3:
+                        filtered_vlines.append(kept_sub)
+            if not filtered_vlines:
+                return [list(chained)]
+            # Find index of the seed line
+            seed_idx = min(
+                range(len(filtered_vlines)),
+                key=lambda idx_l: abs((sum(t["bbox"][1] + t["bbox"][3] / 2.0 for t in filtered_vlines[idx_l]) / len(filtered_vlines[idx_l])) - seed_cy),
+            )
+            block_lns = [filtered_vlines[seed_idx]]
+            # Walk UPWARD
+            cur_y0 = min(t["bbox"][1] for t in block_lns[0])
+            cur_h_u = max(12, max(t["bbox"][3] for t in block_lns[0]))
+            for ui in range(seed_idx - 1, -1, -1):
+                uln = filtered_vlines[ui]
+                uy0 = min(t["bbox"][1] for t in uln)
+                uy1 = max(t["bbox"][1] + t["bbox"][3] for t in uln)
+                uh = max(12, max(t["bbox"][3] for t in uln))
+                vgap_u = cur_y0 - uy1
+                if uy0 >= cur_y0 - 4 or not (-max(14, int(0.55 * cur_h_u)) <= vgap_u <= max(18, int(0.85 * max(cur_h_u, uh)))):
+                    break
+                block_lns.insert(0, uln)
+                cur_y0 = uy0
+                cur_h_u = uh
+            # Walk DOWNWARD
+            cur_y1 = max(t["bbox"][1] + t["bbox"][3] for t in block_lns[-1])
+            cur_h_d = max(12, max(t["bbox"][3] for t in block_lns[-1]))
+            for di in range(seed_idx + 1, len(filtered_vlines)):
+                dln = filtered_vlines[di]
+                dy0 = min(t["bbox"][1] for t in dln)
+                dy1 = max(t["bbox"][1] + t["bbox"][3] for t in dln)
+                dh = max(12, max(t["bbox"][3] for t in dln))
+                vgap_d = dy0 - cur_y1
+                if dy1 <= cur_y1 + 4 or not (-max(14, int(0.55 * cur_h_d)) <= vgap_d <= max(18, int(0.85 * max(cur_h_d, dh)))):
+                    break
+                block_lns.append(dln)
+                cur_y1 = dy1
+                cur_h_d = dh
+            return block_lns
+
+        # Check if this sits in a multi-line engineering paragraph that also contains extracted paragraph-callout specs
+        full_block_lns = _gather_aligned_block(include_claimed=True)
+        bx0_f = min(int(t["bbox"][0]) for ln in full_block_lns for t in ln)
+        by0_f = min(int(t["bbox"][1]) for ln in full_block_lns for t in ln)
+        bx1_f = max(int(t["bbox"][0] + t["bbox"][2]) for ln in full_block_lns for t in ln)
+        by1_f = max(int(t["bbox"][1] + t["bbox"][3]) for ln in full_block_lns for t in ln)
+        full_box_f = [bx0_f, by0_f, max(4, bx1_f - bx0_f), max(4, by1_f - by0_f)]
+
+        # Count how many balloons point into this vertical block span
+        other_balloons_on_block = [
+            ob for ob in balloon_items_snapshot
+            if ob is not b_it
+            and (by0_f - 10) <= (ob.bbox[1] + ob.bbox[3] / 2.0) <= (by1_f + 10)
+            and (
+                (is_right_of_balloon and abs(ob.bbox[0] - bx) <= max(65.0, 1.5 * bw))
+                or (not is_right_of_balloon and abs(ob.bbox[0] - bx) <= max(65.0, 1.5 * bw))
+            )
+        ]
+        # Existing parsed dimension items inside this multi-line block (e.g., BSW, PCD, DRILL extracted by Pass 3e)
+        embedded_items = [
+            it for it in items
+            if it.id not in items_to_remove_4b
+            and it.cls not in ("balloon", "note", "datum_label", "gdt_frame", "surface_finish")
+            and not it.in_ignored_view
+            and _bbox_contains_center(full_box_f, it.bbox, pad=8.0)
+        ]
+        prose_line_count = sum(
+            1 for ln in full_block_lns
+            if len(re.findall(r"[A-Za-z]{3,}", " ".join(str(t.get("text") or "") for t in ln))) >= 2
+        )
+
+        if (
+            len(full_block_lns) >= 3
+            and prose_line_count >= 2
+            and embedded_items
+            and not other_balloons_on_block
+        ):
+            # Consolidate this entire multi-line engineering specification block (e.g. Balloons 13 & 15) under this sole balloon!
+            line_strs = [
+                _clean_proe_note_text(" ".join(str(t.get("text") or "").strip() for t in ln if str(t.get("text") or "").strip()))
+                for ln in full_block_lns
+            ]
+            full_txt = "; ".join(ls for ls in line_strs if ls)
+            # Pick the primary numeric drill/PCD spec (preferring DRILL/hole or PCD over thread) for structured tolerance reporting
+            primary_emb = next(
+                (it for it in embedded_items if "DRILL" in it.text.upper() or "REAM" in it.text.upper() or "BORE" in it.text.upper()),
+                next((it for it in embedded_items if "PCD" in it.text.upper()), embedded_items[0]),
+            )
+            merged_parsed = dict(primary_emb.parsed or {})
+            merged_parsed["raw_text"] = full_txt
+            merged_parsed["sub_specs"] = [
+                {"text": it.text, "cls": it.cls, "parsed": dict(it.parsed or {})}
+                for it in embedded_items
+            ]
+            merged_parsed["is_multiline_callout"] = True
+            for emb_it in embedded_items:
+                items_to_remove_4b.add(emb_it.id)
+            _enrich_and_append(
+                cls=primary_emb.cls,
+                bbox=full_box_f,
+                text=full_txt,
+                conf=0.90,
+                source=_rule_source_label(tokens, full_box_f),
+                parsed=merged_parsed,
+                balloon_number=b_it.balloon_number,
+                balloon_source="existing" if b_it.balloon_number is not None else None,
+            )
+            claimed_note_pill_ids.add(b_it.id)
+            continue
+
+        if allow_multiline_consolidation:
+            # Wide-gap match was only allowed for multi-line engineering spec consolidation above
+            continue
+
+        # Standard unclaimed prose callout block (e.g. Balloon 2 marking callout, T43064 #3 coating area note)
+        uncl_block_lns = _gather_aligned_block(include_claimed=False)
+        line_strs_u = [
+            _clean_proe_note_text(" ".join(str(t.get("text") or "").strip() for t in ln if str(t.get("text") or "").strip()))
+            for ln in uncl_block_lns
+        ]
+        line_txt = " ".join(ls for ls in line_strs_u if ls).strip()
+        line_txt = re.sub(r"^\s*(?:GENERAL\s+)?NOTES\s*[:.]?\s*", "", line_txt, flags=re.I).strip()
+        if sum(ch.isalpha() for ch in line_txt) >= 4 and not _view_hdr_only_re.fullmatch(" ".join(line_txt.split())):
+            ux0 = min(int(t["bbox"][0]) for ln in uncl_block_lns for t in ln)
+            uy0 = min(int(t["bbox"][1]) for ln in uncl_block_lns for t in ln)
+            ux1 = max(int(t["bbox"][0] + t["bbox"][2]) for ln in uncl_block_lns for t in ln)
+            uy1 = max(int(t["bbox"][1] + t["bbox"][3]) for ln in uncl_block_lns for t in ln)
+            nb_box = [ux0, uy0, max(4, ux1 - ux0), max(4, uy1 - uy0)]
+            _enrich_and_append(
+                cls="note",
+                bbox=nb_box,
+                text=line_txt,
+                conf=0.88,
+                source=_rule_source_label(tokens, nb_box),
+                parsed={"note_number": b_it.balloon_number, "text": line_txt},
+                balloon_number=b_it.balloon_number,
+                balloon_source="existing" if b_it.balloon_number is not None else None,
+            )
+            claimed_note_pill_ids.add(b_it.id)
+
+    if items_to_remove_4b:
+        items = [it for it in items if it.id not in items_to_remove_4b]
 
     # Pass 4d: Rescue diagonal (±45°) or vertical (±90°) callouts next to otherwise unlinked existing balloons
     _notes_bx = (layout.get("notes_area") or {}).get("bbox")
@@ -5667,7 +6290,9 @@ def detect_items(
             pass
 
     # Generic safeguard: a view carrying >= 2 real parsed dimension/GD&T/finish callouts is never ignored as "undimensioned oblique"
+    # (For "exploded" views, exclude bare single-digit integers 1..9 without decimal/tolerance/symbol so BOM item circles don't trigger un-ignore.)
     view_callout_counts: dict[Any, int] = {}
+    view_strong_callout_counts: dict[Any, int] = {}
     for it in items:
         if it.view_id is None:
             continue
@@ -5677,31 +6302,43 @@ def detect_items(
             continue
         if it.cls in ("gdt_frame", "surface_finish") or it.parsed.get("nominal") is not None:
             view_callout_counts[it.view_id] = view_callout_counts.get(it.view_id, 0) + 1
+            is_bare_single = bool(re.fullmatch(r"[1-9]", str(it.text or "").strip()))
+            if not is_bare_single:
+                view_strong_callout_counts[it.view_id] = view_strong_callout_counts.get(it.view_id, 0) + 1
 
     unignored_view_labels: dict[Any, str] = {}
+    scale_ignored_vids: set[Any] = set()
     for v in layout.get("views") or []:
         vid = v.get("id")
-        administrative_ignore = str(v.get("ignore_reason") or "").startswith("administrative")
+        reason_l = str(v.get("ignore_reason") or "").lower()
+        administrative_ignore = reason_l.startswith("administrative")
+        if v.get("ignore_for_inspection") and "scale label" in reason_l:
+            scale_ignored_vids.add(vid)
+        is_exploded_lbl = "exploded" in str(v.get("label") or "").lower()
+        req_count = view_strong_callout_counts.get(vid, 0) if is_exploded_lbl else view_callout_counts.get(vid, 0)
         if (
             v.get("ignore_for_inspection")
             and not administrative_ignore
-            and "exploded" not in str(v.get("label") or "").lower()
-            and view_callout_counts.get(vid, 0) >= 2
+            and req_count >= 2
         ):
             v["ignore_for_inspection"] = False
-            reason_l = str(v.get("ignore_reason") or "").lower()
             lbl_l = str(v.get("label") or "").lower()
-            if v.get("view_type") == "isometric" and ("auto-detected" in lbl_l or "oblique" in reason_l or not reason_l):
+            if v.get("view_type") == "isometric" and ("auto-detected" in lbl_l or "oblique" in reason_l or not reason_l or is_exploded_lbl):
                 v["view_type"] = "view"
                 v["label"] = f"View {vid}"
             v["ignore_reason"] = None
             unignored_view_labels[vid] = str(v.get("label") or f"View {vid}")
 
-    if unignored_view_labels:
+    if unignored_view_labels or scale_ignored_vids:
         for it in items:
             if it.view_id in unignored_view_labels:
                 it.in_ignored_view = False
                 it.view_label = unignored_view_labels[it.view_id]
+            elif it.cls == "balloon" and it.view_id in scale_ignored_vids:
+                # Never hide a confirmed printed balloon just because it sat near an administrative SCALE label
+                it.in_ignored_view = False
+                it.view_id = None
+                it.view_label = None
 
     # Prune pseudo-views that wrap only standalone balloon(s) + leader line with zero inspectable callouts
     raw_views = list(layout.get("views") or [])

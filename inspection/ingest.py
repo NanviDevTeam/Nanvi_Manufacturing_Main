@@ -1431,6 +1431,13 @@ def merge_nearby_tokens(
                 if len(wk_txt) <= len(tk_txt) + 1 or tk_txt not in wk_txt:
                     continue
                 wb = wk["bbox"]
+                # Preserve stacked lower-tolerance '0' / '0.0' sitting in the lower half of a combined '8+0.03' / '31.3+0.1' token
+                if (
+                    re.fullmatch(r"0(?:[.,]0+)?", tk_txt)
+                    and ("+" in wk_txt or "-" in wk_txt)
+                    and tk_b[1] >= wb[1] + max(4, int(round(0.22 * wb[3])))
+                ):
+                    continue
                 if (wb[0] - 4) <= tk_cx <= (wb[0] + wb[2] + 4) and (wb[1] - 4) <= tk_cy <= (wb[1] + wb[3] + 4) and _horiz_overlap(tk_b, wb) >= 0.45:
                     is_sub_frag = True
                     break
@@ -1440,8 +1447,8 @@ def merge_nearby_tokens(
     used = [False] * len(items)
     merged: list[dict[str, Any]] = []
 
-    # Step 0: Join immediately-adjacent split decimal suffixes (e.g. '65' + '.00' -> '65.00')
-    # and trailing Pro/E degree glyph tokens ('30' + '$' -> '30°') before tolerance pairing.
+    # Step 0: Join immediately-adjacent split decimal suffixes (e.g. '65' + '.00' -> '65.00', '0.5' + '0' -> '0.50'),
+    # '@6' + 'PLACES' -> '@6 PLACES', Pro/E '#' + '0.5' -> '±0.5', and trailing degree glyphs ('40' + '$' -> '40°').
     for i, head in enumerate(list(items)):
         if used[i]:
             continue
@@ -1451,7 +1458,81 @@ def merge_nearby_tokens(
             htxt = head["text"]
         hb = head["bbox"]
         hcy = hb[1] + hb[3] / 2.0
-        if re.fullmatch(r"(?:[Øø⌀∅ΦφR]?\s*)?\d+", htxt):
+        # Join '@6' + 'PLACES' / 'PLS' immediately so '@6' is never mistaken for Ø6
+        if re.fullmatch(r"@\s*\d{1,3}", htxt):
+            for j, pl_t in enumerate(items):
+                if i == j or used[j] or not re.fullmatch(r"PLACES?\.?|PLS\.?", pl_t["text"], re.I):
+                    continue
+                db = pl_t["bbox"]
+                dx = db[0] - (hb[0] + hb[2])
+                if -2.0 <= dx <= max(28.0, 1.4 * hb[3]) and abs((db[1] + db[3] / 2.0) - hcy) <= 0.45 * max(hb[3], db[3]):
+                    used[i] = True
+                    used[j] = True
+                    items.append({
+                        "text": f"{htxt} {pl_t['text']}",
+                        "bbox": _union_bbox(hb, db),
+                        "confidence": round(min(head["confidence"], pl_t["confidence"]), 4),
+                        "source": head["source"],
+                        "page": head["page"],
+                    })
+                    used.append(False)
+                    break
+            continue
+        # Join standalone Pro/E '#' ('±') token with immediately right-adjacent numeric tolerance (e.g. '#' + '0.5' -> '±0.5')
+        if htxt == "#":
+            for j, num_t in enumerate(items):
+                if i == j or used[j] or not re.fullmatch(r"(?:\d+(?:[.,]\d+)?|[.,]\d+)", num_t["text"]):
+                    continue
+                db = num_t["bbox"]
+                dx = db[0] - (hb[0] + hb[2])
+                if -2.0 <= dx <= max(18.0, 0.95 * hb[3]) and abs((db[1] + db[3] / 2.0) - hcy) <= 0.45 * max(hb[3], db[3]):
+                    used[i] = True
+                    used[j] = True
+                    new_txt = f"±{num_t['text']}"
+                    new_bb = _union_bbox(hb, db)
+                    new_conf = min(head["confidence"], num_t["confidence"])
+                    # Also absorb trailing '$' / '°' right after '±2' (e.g. '#' + '2' + '$' -> '±2°')
+                    for k, deg_k in enumerate(items):
+                        if k in (i, j) or used[k] or deg_k["text"] not in ("$", "°"):
+                            continue
+                        kb = deg_k["bbox"]
+                        kdx = kb[0] - (new_bb[0] + new_bb[2])
+                        if -2.0 <= kdx <= max(16.0, 0.9 * new_bb[3]) and abs((kb[1] + kb[3] / 2.0) - hcy) <= 0.45 * max(new_bb[3], kb[3]):
+                            used[k] = True
+                            new_txt = f"{new_txt}°"
+                            new_bb = _union_bbox(new_bb, kb)
+                            new_conf = min(new_conf, deg_k["confidence"])
+                            break
+                    items.append({
+                        "text": new_txt,
+                        "bbox": new_bb,
+                        "confidence": round(new_conf, 4),
+                        "source": head["source"],
+                        "page": head["page"],
+                    })
+                    used.append(False)
+                    break
+            continue
+        # Join split trailing zero digit touching a decimal (e.g. '0.5' + '0' -> '0.50')
+        if re.fullmatch(r"(?:[Øø⌀∅ΦφR]?\s*)?\d+[.,]\d+", htxt):
+            for j, tz in enumerate(items):
+                if i == j or used[j] or not re.fullmatch(r"\d", tz["text"]):
+                    continue
+                db = tz["bbox"]
+                dx = db[0] - (hb[0] + hb[2])
+                if -1.0 <= dx <= max(4.0, 0.16 * hb[3]) and abs((db[1] + db[3] / 2.0) - hcy) <= 0.25 * max(hb[3], db[3]):
+                    used[i] = True
+                    used[j] = True
+                    items.append({
+                        "text": f"{htxt}{tz['text']}",
+                        "bbox": _union_bbox(hb, db),
+                        "confidence": round(min(head["confidence"], tz["confidence"]), 4),
+                        "source": head["source"],
+                        "page": head["page"],
+                    })
+                    used.append(False)
+                    break
+        if not used[i] and re.fullmatch(r"(?:[Øø⌀∅ΦφR]?\s*)?\d+", htxt):
             for j, dec in enumerate(items):
                 if i == j or used[j] or not re.fullmatch(r"[.,]\d{2,3}", dec["text"]):
                     continue
@@ -1469,7 +1550,7 @@ def merge_nearby_tokens(
                     })
                     used.append(False)
                     break
-        elif _NOMINAL_HEAD_RE.match(htxt):
+        if not used[i] and _NOMINAL_HEAD_RE.match(htxt):
             for j, deg_t in enumerate(items):
                 if i == j or used[j] or deg_t["text"] not in ("$", "°"):
                     continue
@@ -1536,7 +1617,7 @@ def merge_nearby_tokens(
 
     # Step 1b: Handle cases where OCR already merged nominal + top tolerance (e.g. "10.3 +0.2" or "30-0,05")
     # and the lower tolerance ("0" or "-0.5" or "-0,20") sits directly below the right half of that token.
-    _TRAIL_SIGNED_RE = re.compile(r"^(.+?\d)\s*([+-]\s*(?:\d+(?:[.,]\d+)?|\.\d+))$")
+    _TRAIL_SIGNED_RE = re.compile(r"^(.*?\d)\s*([+-]\s*(?:\d+(?:[.,]\d+)?|\.\d+))$")
     for i, top in enumerate(list(items)):
         if used[i] or top.get("_is_tol_stack"):
             continue
@@ -1544,7 +1625,7 @@ def merge_nearby_tokens(
         if not m_tr:
             continue
         tb = top["bbox"]
-        rhs_x0 = tb[0] + int(tb[2] * 0.40)
+        rhs_x0 = tb[0] + int(tb[2] * 0.25)
         rhs_box = [rhs_x0, tb[1], max(1, tb[0] + tb[2] - rhs_x0), tb[3]]
         best_j = None
         best_dist = 1e9
@@ -1651,8 +1732,10 @@ def merge_nearby_tokens(
             used.append(False)
 
     # Step 2b: Merge nominal + bare unsigned tolerance separated by a vector-drawn '±' glyph
-    _PLAIN_NOM_RE = re.compile(r"^(?:[Øø⌀∅ΦφR]\s*)?\d+(?:[.,]\d+)?$")
+    # (both linear/diameter decimals like '3.56' + [±] + '0.05' and angles like '40°' + [±] + '1°')
+    _PLAIN_NOM_RE = re.compile(r"^(?:[Øø⌀∅ΦφR]\s*)?\d+(?:[.,]\d+)?°?$")
     _BARE_DEC_TOL_RE = re.compile(r"^0[.,]\d{1,3}$")
+    _BARE_ANG_TOL_RE = re.compile(r"^\d+(?:[.,]\d+)?°$")
     def _gap_has_pm_ink(bx_a: Sequence[int], bx_b: Sequence[int], orient: str) -> bool:
         if gray is None or gray.size == 0:
             return False
@@ -1691,17 +1774,23 @@ def merge_nearby_tokens(
         nb = nom["bbox"]
         nw, nh = max(nb[2], 8), max(nb[3], 8)
         ncx, ncy = nb[0] + nb[2] / 2.0, nb[1] + nb[3] / 2.0
+        is_ang_nom = nom["text"].endswith("°")
         best_j = None
         best_sc = 1e9
         for j, tol in enumerate(items):
-            if i == j or used[j] or not _BARE_DEC_TOL_RE.match(tol["text"]):
+            if i == j or used[j]:
+                continue
+            if is_ang_nom:
+                if not (_BARE_ANG_TOL_RE.match(tol["text"]) or _BARE_DEC_TOL_RE.match(tol["text"])):
+                    continue
+            elif not _BARE_DEC_TOL_RE.match(tol["text"]):
                 continue
             tb = tol["bbox"]
             tw, th = max(tb[2], 8), max(tb[3], 8)
             tcx, tcy = tb[0] + tb[2] / 2.0, tb[1] + tb[3] / 2.0
             h_gap = tb[0] - (nb[0] + nb[2])
             v_gap_above = nb[1] - (tb[1] + tb[3])
-            is_h = 4.0 <= h_gap <= 36.0 and abs(ncy - tcy) <= 0.45 * max(nh, th) and abs(nb[1] - tb[1]) <= 12.0
+            is_h = (2.0 if is_ang_nom else 4.0) <= h_gap <= 36.0 and abs(ncy - tcy) <= 0.45 * max(nh, th) and abs(nb[1] - tb[1]) <= 12.0
             is_v = 4.0 <= v_gap_above <= 36.0 and abs(nb[0] - tb[0]) <= 8.0 and abs(nw - tw) <= 10.0 and nw >= 30.0
             center_dist = math.hypot(tcx - ncx, tcy - ncy)
             is_d = (
@@ -1793,6 +1882,40 @@ def merge_nearby_tokens(
             })
             used.append(False)
 
+    # Step 2d: Attach trailing ISO fit code (e.g. 'H7', 'g6', 'js6') directly right of a dimension ('28 +0.021/0' + 'H7')
+    _ISO_FIT_TOK_RE = re.compile(r"^(?:[HhGgFfEeDdCcKkMmNnPpRrSsTtUuXxZz]|js|JS)[4-9]$|^[HhGg]1[0-2]$")
+    for i, fit_t in enumerate(list(items)):
+        if used[i] or not _ISO_FIT_TOK_RE.fullmatch(fit_t["text"]):
+            continue
+        fb = fit_t["bbox"]
+        fcy = fb[1] + fb[3] / 2.0
+        best_j = None
+        best_dx = 1e9
+        for j, base in enumerate(items):
+            if i == j or used[j]:
+                continue
+            if not re.match(r"^(?:\d+\s*[xX×]\s*)?(?:[Øø⌀∅Φφ]\s*)?\d+(?:[.,]\d+)?(?:\s*[±+-].+)?$", base["text"]):
+                continue
+            bb_f = base["bbox"]
+            dx = fb[0] - (bb_f[0] + bb_f[2])
+            bcy_f = bb_f[1] + bb_f[3] / 2.0
+            if -4.0 <= dx <= max(28.0, 1.4 * fb[3]) and abs(fcy - bcy_f) <= max(14.0, 0.75 * max(bb_f[3], fb[3])):
+                if dx < best_dx:
+                    best_dx = dx
+                    best_j = j
+        if best_j is not None:
+            base = items[best_j]
+            used[i] = True
+            used[best_j] = True
+            items.append({
+                "text": f"{base['text']} {fit_t['text']}",
+                "bbox": _union_bbox(base["bbox"], fb),
+                "confidence": round(min(base["confidence"], fit_t["confidence"]), 4),
+                "source": base["source"],
+                "page": base["page"],
+            })
+            used.append(False)
+
     # Step 3: Attach prefix quantity ("2x", "4X") to immediately right-adjacent callout
     for i, qty in enumerate(items):
         if used[i] or not _QTY_ONLY_RE.match(qty["text"]):
@@ -1835,13 +1958,33 @@ def merge_nearby_tokens(
         ib = it["bbox"]
         iw, ih = max(ib[2], 8), max(ib[3], 8)
         icy = ib[1] + ib[3] / 2.0
-        is_vert_it = ib[3] >= 1.30 * ib[2] and any(ch.isdigit() for ch in it["text"])
+        txt_s = it["text"].strip()
+        # Only treat tall boxes as 90°-rotated vertical tokens when they have >= 3 chars or extreme aspect ratio,
+        # OR are OCR-rotated; 1-2 char horizontal tokens (e.g. '1', '18', '54') naturally have font height > width in PDFs.
+        is_vert_it = (
+            any(ch.isdigit() for ch in txt_s)
+            and (
+                it.get("_rot_dir") is not None
+                or (len(txt_s) >= 3 and ib[3] >= 1.30 * ib[2])
+                or (len(txt_s) == 2 and ib[3] >= 2.05 * ib[2])
+                or (len(txt_s) <= 2 and ib[3] >= 1.30 * ib[2] and it.get("source") != "pymupdf")
+            )
+        )
         attached = False
-        # Only auto-join if tight horizontal proximity (< 1.1 * line height) and same baseline (never horizontally glue vertical tokens)
+        # Only auto-join if tight horizontal proximity (< 1.2 * line height) and same baseline (never horizontally glue vertical tokens)
         if not is_vert_it:
             for prev in reversed(lines_grouped):
                 pb = prev["bbox"]
-                if pb[3] >= 1.30 * pb[2] and any(ch.isdigit() for ch in prev["text"]):
+                p_txt = prev["text"].strip()
+                is_vert_prev = (
+                    any(ch.isdigit() for ch in p_txt)
+                    and (
+                        (len(p_txt) >= 3 and pb[3] >= 1.30 * pb[2])
+                        or (len(p_txt) == 2 and pb[3] >= 2.05 * pb[2])
+                        or (len(p_txt) <= 2 and pb[3] >= 1.30 * pb[2] and prev.get("source") != "pymupdf")
+                    )
+                )
+                if is_vert_prev:
                     continue
                 ph = max(pb[3], 8)
                 pcy = pb[1] + pb[3] / 2.0

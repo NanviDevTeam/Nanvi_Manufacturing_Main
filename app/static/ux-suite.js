@@ -72,7 +72,7 @@ export function copyTextWithToast(text, label = "Value") {
   if (!text) return;
   navigator.clipboard?.writeText(String(text)).then(() => {
     window._nanviToast?.(`${label} copied: ${text}`);
-  }).catch(() => {});
+  }).catch(() => { });
 }
 
 export function updateBreadcrumbs(crumbs = []) {
@@ -92,7 +92,7 @@ export function updateBreadcrumbs(crumbs = []) {
   });
 }
 
-export function initUxSuite({ go, toast, switchQuoteView }) {
+export function initUxSuite({ go, toast, switchQuoteView, switchMfgSubTab }) {
   window._nanviToast = toast;
   window._nanviConfirm = nanviConfirm;
   window._nanviOpenPdf = openPdfPreviewModal;
@@ -191,17 +191,18 @@ export function initUxSuite({ go, toast, switchQuoteView }) {
   // Command Palette (Ctrl+K / Cmd+K)
   const commands = [
     { id: "s1", step: 1, group: "Workspace", title: "Step 1: Upload Drawing & Saved Projects", hint: "CAD / PDF / DXF", run: () => go(1) },
-    { id: "s2", step: 2, group: "Workspace", title: "Step 2: Measurement Feasibility Study", hint: "Balloons & Gauges", run: () => go(2) },
-    { id: "s3", step: 3, group: "Workspace", title: "Step 3: Manufacturing Feasibility Study", hint: "Processes & Y/N", run: () => go(3) },
-    { id: "s4", step: 4, group: "Workspace", title: "Step 4: 3D CAD Model & Reprojection", hint: "STEP / STL", run: () => go(4) },
-    { id: "s5", step: 5, group: "Workspace", title: "Step 5: GD&T Tolerance Feasibility", hint: "ASME Y14.5 / ISO", run: () => go(5) },
-    { id: "s6", step: 6, group: "Workspace", title: "Step 6: Technical Feasibility Commitment (TFC)", hint: "Sign-off", run: () => go(6) },
-    { id: "s7", step: 7, group: "Quotation", title: "Step 7: Quotation Dashboard", hint: "Multi-Format Suite", run: () => { go(7); switchQuoteView?.("dashboard"); } },
-    { id: "s7b", step: 7, group: "Quotation", title: "Quotation Builder (Format 01 GUIC)", hint: "Live Preview + Excel/PDF", run: () => { go(7); switchQuoteView?.("builder"); } },
+    { id: "s4", step: 4, group: "Workspace", title: "Step 2: 3D CAD Model & Reprojection", hint: "STEP / STL", run: () => go(4) },
+    { id: "s2", step: 2, group: "Workspace", title: "Step 3: Drawing Ballooning", hint: "Balloons & OCR Boxes", run: () => go(2) },
+    { id: "s3", step: 3, group: "Workspace", title: "Step 4: Measurement & Manufacturing Feasibility Study", hint: "Characteristics, Gauges & Processes", run: () => { go(3); switchMfgSubTab?.("characteristics"); } },
+    { id: "s3e", step: 3, group: "Workspace", title: "Step 4: EG-F-01 Feasibility Report Studio", hint: "Edit 22-Col Sheet, Preview & Export", run: () => { go(3); switchMfgSubTab?.("egf01"); } },
+    { id: "s10", step: 10, group: "Workspace", title: "Step 5: Measurement Calculation Engine", hint: "Instruments, CMM, Uncertainty & SPC", run: () => go(10) },
+    { id: "s5", step: 5, group: "Workspace", title: "Step 6: GD&T Tolerance Feasibility", hint: "ASME Y14.5 / ISO", run: () => go(5) },
+    { id: "s6", step: 6, group: "Workspace", title: "Step 7: Technical Feasibility Commitment (TFC)", hint: "Sign-off", run: () => go(6) },
+    { id: "s7", step: 7, group: "Quotation", title: "Step 8: Quotation Sheet (Cost Builder)", hint: "Live Preview + Excel/PDF", run: () => { go(7); switchQuoteView?.("builder"); } },
     { id: "s7h", step: 7, group: "Quotation", title: "Saved Quotations & Drafts", hint: "Search History", run: () => { go(7); switchQuoteView?.("history"); } },
-    { id: "s7m", step: 7, group: "Quotation", title: "Master Data (Materials, Machines, Overheads)", hint: "Rates & Presets", run: () => { go(7); switchQuoteView?.("master"); } },
-    { id: "s8", step: 8, group: "Quality", title: "Step 8: Inspection Statistics & EG-F-01 Report", hint: "Excel / PDF", run: () => go(8) },
-    { id: "s9", step: 9, group: "Quality", title: "Step 9: Shop-Floor Inspection Work Standard", hint: "Control Plan", run: () => go(9) },
+    { id: "s7m", step: 7, group: "Quotation", title: "Rate Master (Materials, Machines, Overheads)", hint: "Rates & Presets", run: () => { go(7); switchQuoteView?.("master"); } },
+    { id: "s8", step: 8, group: "Quality", title: "Step 9: Inspection Statistics & Quality Analytics", hint: "KPIs & Breakdown", run: () => go(8) },
+    // Hidden for now: { id: "s9", step: 9, group: "Quality", title: "Shop-Floor Inspection Work Standard", hint: "Control Plan", run: () => go(9) },
     { id: "ai", step: "assistant", group: "AI", title: "Nanvi AI Assistant (13-Agent Copilot)", hint: "Ask anything", run: () => go("assistant") },
     { id: "adm", step: "admin", group: "Admin", title: "Admin Panel: Users, Tiers 1-4 & Email Settings", hint: "Admin Only", run: () => go("admin") },
     { id: "sb", group: "View", title: "Toggle Sidebar / Full-Screen Mode", hint: "Show or hide sidebar", run: toggleSidebar },
@@ -225,15 +226,15 @@ export function initUxSuite({ go, toast, switchQuoteView }) {
     activeIdx = Math.min(activeIdx, Math.max(0, filteredCmds.length - 1));
     cmdList.innerHTML = filteredCmds.length
       ? filteredCmds
-          .map(
-            (c, i) => `
+        .map(
+          (c, i) => `
           <button type="button" class="cmd-item ${i === activeIdx ? "active" : ""}" data-cmd-idx="${i}">
             <span class="cmd-grp">${c.group}</span>
             <span class="cmd-ttl">${c.title}</span>
             <span class="cmd-hint">${c.hint}</span>
           </button>`
-          )
-          .join("")
+        )
+        .join("")
       : `<div class="hint" style="padding:14px;text-align:center">No matching commands.</div>`;
     $$("[data-cmd-idx]", cmdList).forEach((b) => {
       b.addEventListener("click", () => {

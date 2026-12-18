@@ -315,41 +315,169 @@ DATUM_DOF_MAP: dict[str, dict[str, Any]] = {
 }
 
 
+# Canonical ASME Y14.5 / ISO 1101 GD&T validation sets
+VALID_GDT_CATEGORIES: frozenset[str] = frozenset(GDT_CATEGORIES.keys())
+VALID_GDT_CONTROL_KEYS: frozenset[str] = frozenset(GDT_SYMBOLS.keys())
+
+# Official Unicode symbols (and standard typography variants) for the 14 GD&T controls ONLY
+GDT_SYMBOL_VARIANTS: dict[str, tuple[str, ...]] = {
+    "straightness": ("⎯", "⏤", "—"),
+    "flatness": ("⏥",),
+    "circularity": ("○", "◯"),
+    "cylindricity": ("⌭",),
+    "parallelism": ("∥", "⫽"),
+    "perpendicularity": ("⟂", "⊥"),
+    "angularity": ("∠",),
+    "position": ("⌖",),
+    "concentricity": ("◎",),
+    "symmetry": ("⌯",),
+    "profile_line": ("⌒",),
+    "profile_surface": ("⌓",),
+    "total_runout": ("⌰", "↗↗"),
+    "circular_runout": ("↗",),
+}
+
+GDT_ALLOWED_SYMBOLS: frozenset[str] = frozenset(
+    sym for syms in GDT_SYMBOL_VARIANTS.values() for sym in syms
+)
+
+# Explicit non-GD&T drawing symbols that must NEVER be accepted in the GD&T section
+NON_GDT_REJECT_SYMBOLS: tuple[str, ...] = ("↔", "↕", "↧", "↓", "√", "⌴", "⌵")
+
+
+def normalize_gdt_control_key(key: str | None) -> str:
+    """Normalize a GD&T characteristic key (e.g. 'gdt:circular_runout' -> 'circular_runout')."""
+    k = str(key or "").strip().lower()
+    if k.startswith("gdt:"):
+        k = k[4:]
+    elif k.startswith("gdt_"):
+        k = k[4:]
+    aliases = {
+        "pos": "position",
+        "true_position": "position",
+        "perp": "perpendicularity",
+        "perpendicular": "perpendicularity",
+        "parallel": "parallelism",
+        "roundness": "circularity",
+        "coaxiality": "concentricity",
+        "coaxial": "concentricity",
+        "runout": "circular_runout",
+        "profile_of_a_line": "profile_line",
+        "line_profile": "profile_line",
+        "profile_of_a_surface": "profile_surface",
+        "surface_profile": "profile_surface",
+    }
+    return aliases.get(k, k)
+
+
+def is_valid_gdt_control(
+    *,
+    control_key: str | None = None,
+    category: str | None = None,
+    symbol: str | None = None,
+    raw: str | None = None,
+) -> bool:
+    """Return True ONLY for genuine ASME Y14.5 / ISO 1101 GD&T geometric controls (never linear/size/roughness)."""
+    raw_s = str(raw or "").strip()
+    if raw_s and any(bad in raw_s for bad in NON_GDT_REJECT_SYMBOLS):
+        return False
+    if category is not None and str(category).strip() not in VALID_GDT_CATEGORIES:
+        return False
+    if symbol is not None and str(symbol).strip() not in GDT_ALLOWED_SYMBOLS:
+        return False
+    if control_key is not None:
+        nk = normalize_gdt_control_key(control_key)
+        if nk not in VALID_GDT_CONTROL_KEYS:
+            return False
+    return True
+
+
 def parse_feature_control_frame(text: str) -> dict[str, Any] | None:
-    """Parse a Feature Control Frame string (e.g. '[⌖|Ø0.3Ⓜ|A|B|C]' or 'POSITION 0.1 M A B C')."""
+    """Parse a strict GD&T Feature Control Frame string (e.g. '[⌖|Ø0.3Ⓜ|A|B|C]' or '⊥ 0.02 A').
+
+    Strictly accepts ONLY the 14 ASME Y14.5 / ISO 1101 geometric characteristic symbols/controls.
+    Rejects non-GD&T linear dimensions, diameter/bore sizes, radii, chamfers, threads, and surface finish.
+    """
     if not text:
         return None
-    raw = text.strip().strip("[]|")
+    raw_orig = str(text).strip()
+    if not raw_orig:
+        return None
 
-    # Match symbol or keyword
+    # Immediately reject explicit non-GD&T symbols (linear ↔/↕/↧, roughness √, counterbore ⌴, countersink ⌵)
+    if any(bad in raw_orig for bad in NON_GDT_REJECT_SYMBOLS):
+        return None
+
+    # Reject surface roughness (Ra/Rz/Rp/Rt) and plain ± bilateral size tolerances
+    if re.search(r"\b(?:ra|rz|rp|rt)\s*[≤<=]?\s*\d", raw_orig, re.IGNORECASE):
+        return None
+    if "±" in raw_orig:
+        return None
+
+    raw = raw_orig.strip("[]|").strip()
+    if not raw:
+        return None
+
+    # Match strict GD&T symbol or keyword (order matters: total_runout before circular_runout; profile_surface before profile_line)
+    ordered_keys = [
+        "total_runout",
+        "circular_runout",
+        "profile_surface",
+        "profile_line",
+        "perpendicularity",
+        "parallelism",
+        "angularity",
+        "position",
+        "concentricity",
+        "symmetry",
+        "flatness",
+        "cylindricity",
+        "circularity",
+        "straightness",
+    ]
+
     control_key = None
     sym_matched = None
-    for k, v in GDT_SYMBOLS.items():
-        patterns = [
-            re.escape(v["symbol"]),
-            re.escape(v["name"]),
-            re.escape(k),
-        ]
-        if k == "position":
-            patterns.extend([r"\bpos\b", r"\bposition\b", r"\(\+\)"])
-        elif k == "perpendicularity":
-            patterns.extend([r"\bperp\b", r"\bperpendicular\b"])
-        elif k == "parallelism":
-            patterns.extend([r"\bparallel\b", r"\bparallelism\b", r"//"])
+    for k in ordered_keys:
+        v = GDT_SYMBOLS[k]
+        patterns: list[str] = []
+        if k == "straightness":
+            # Match ⎯ / ⏤ anywhere; match em-dash — ONLY at start of FCF followed by separator/number
+            patterns.extend([
+                re.escape("⎯"),
+                re.escape("⏤"),
+                r"^\s*—\s*(?:\|\s*|\s+)(?:[Ø⌀@]\s*)?\d",
+                r"\bstraightness\b",
+            ])
         elif k == "flatness":
-            patterns.extend([r"\bflatness\b", r"\[_\]"])
-        elif k == "straightness":
-            patterns.extend([r"\bstraightness\b"])
+            patterns.extend([re.escape("⏥"), r"\[_\]", r"\bflatness\b"])
         elif k == "circularity":
-            patterns.extend([r"\bcircularity\b", r"\broundness\b"])
+            patterns.extend([re.escape("○"), re.escape("◯"), r"\bcircularity\b", r"\broundness\b"])
         elif k == "cylindricity":
-            patterns.extend([r"\bcylindricity\b"])
+            patterns.extend([re.escape("⌭"), r"/O/", r"\bcylindricity\b"])
+        elif k == "parallelism":
+            patterns.extend([re.escape("∥"), re.escape("⫽"), r"(?<![:\w])//(?![/\w])", r"\bparallelism\b", r"\bparallel\b"])
+        elif k == "perpendicularity":
+            patterns.extend([re.escape("⟂"), re.escape("⊥"), r"_\|_", r"\bperpendicularity\b", r"\bperpendicular\b", r"\bperp\b"])
+        elif k == "angularity":
+            # Reject plain degree angles/chamfers like "45°" or "2x45°" unless framed as an FCF
+            if "°" in raw_orig and "|" not in raw_orig and not re.search(r"\bangularity\b", raw, re.IGNORECASE):
+                continue
+            patterns.extend([re.escape("∠"), r"\bangularity\b"])
+        elif k == "position":
+            patterns.extend([re.escape("⌖"), r"\(\+\)", r"\btrue\s+position\b", r"\bposition\b", r"\bpos\b"])
         elif k == "concentricity":
-            patterns.extend([r"\bconcentricity\b", r"\bcoaxial\b", r"\bcoaxiality\b"])
-        elif k == "runout" or k == "circular_runout":
-            patterns.extend([r"\brunout\b", r"\bcircular\s+runout\b"])
+            patterns.extend([re.escape("◎"), r"\(\(O\)\)", r"\bconcentricity\b", r"\bcoaxiality\b", r"\bcoaxial\b"])
+        elif k == "symmetry":
+            patterns.extend([re.escape("⌯"), r"=\|=", r"\bsymmetry\b"])
+        elif k == "profile_line":
+            patterns.extend([re.escape("⌒"), r"\bprofile\s+of\s+a\s+line\b", r"\bline\s+profile\b", r"\bprofile_line\b"])
+        elif k == "profile_surface":
+            patterns.extend([re.escape("⌓"), r"\bprofile\s+of\s+a\s+surface\b", r"\bsurface\s+profile\b", r"\bprofile_surface\b"])
         elif k == "total_runout":
-            patterns.extend([r"\btotal\s+runout\b"])
+            patterns.extend([re.escape("⌰"), re.escape("↗↗"), r"\btotal\s+runout\b", r"\btotal_runout\b"])
+        elif k == "circular_runout":
+            patterns.extend([re.escape("↗"), r"\bcircular\s+runout\b", r"\bcircular_runout\b", r"(?<!total\s)\brunout\b"])
 
         for pat in patterns:
             if re.search(pat, raw, re.IGNORECASE):
@@ -368,26 +496,27 @@ def parse_feature_control_frame(text: str) -> dict[str, Any] | None:
     has_dia = bool(re.search(r"[Ø⌀@]", raw))
 
     # Tolerance value
-    tol_m = re.search(r"(?:[Ø⌀@]\s*)?(\d+(?:\.\d+)?)", raw)
-    tol_val = float(tol_m.group(1)) if tol_m else 0.05
+    tol_m = re.search(r"(?:[Ø⌀@]\s*)?(\d+(?:\.\d+)?|\.\d+)", raw)
+    tol_val = float(tol_m.group(1)) if tol_m else None
 
     # Modifier: MMC (Ⓜ/M), LMC (Ⓛ/L), RFS (Ⓢ/S)
     modifier = "RFS"
-    if "Ⓜ" in raw or re.search(r"\bM\b|\(M\)|M(?=[|\]])", raw, re.IGNORECASE):
+    if "Ⓜ" in raw or re.search(r"(?:\bM\b|\(M\)|M(?=[|\]\s]))", raw):
         modifier = "MMC"
-    elif "Ⓛ" in raw or re.search(r"\bL\b|\(L\)|L(?=[|\]])", raw, re.IGNORECASE):
+    elif "Ⓛ" in raw or re.search(r"(?:\bL\b|\(L\)|L(?=[|\]\s]))", raw):
         modifier = "LMC"
 
-    # Datums (e.g. A, B, C)
-    datums = []
-    datum_matches = re.findall(r"\b([A-Z])(?:\s*[ⓂⓁⓈML])?\b", raw)
-    # Filter out potential false matches (like M, L, S)
+    # Datums (e.g. A, B, C) — extract tokens that appear after tolerance or pipe
+    datums: list[str] = []
+    # Strip the control keyword words first so single letters in words never confuse datum parsing
+    datum_search_area = raw[tol_m.end():] if tol_m else raw
+    datum_matches = re.findall(r"(?:^|[\s|\[\]])([A-Z])(?=[ⓂⓁⓈ\s|\]\-]|$)", datum_search_area)
     for d in datum_matches:
         if d not in ("M", "L", "S") and d not in datums:
             datums.append(d)
 
     return {
-        "raw": text,
+        "raw": raw_orig,
         "control_key": control_key,
         "name": meta["name"],
         "symbol": sym_matched,
@@ -563,30 +692,52 @@ def analyze_datum_dofs(datums: list[str | dict]) -> dict[str, Any]:
 
 
 def extract_gdt_from_drawing_data(text: str, dimensions: list[dict] | None = None) -> list[dict[str, Any]]:
-    """Scan drawing text and dimension list to extract all GD&T feature control frames."""
+    """Scan drawing text and dimension list to extract ONLY genuine GD&T feature control frames."""
     results: list[dict[str, Any]] = []
     seen = set()
 
-    # Regex to detect bracketed or formatted feature control frames
+    # Regex to detect bracketed or formatted GD&T feature control frames (ASME Y14.5 / ISO 1101 symbols only)
     patterns = [
-        r"\[([⌖∥⟂∠⏥—○⌭◎⌯⌒⌓↗⌰]|position|parallelism|perpendicularity|flatness|straightness|runout|cylindricity|concentricity)[^\]]+\]",
-        r"(?:(?:⌖|∥|⟂|∠|⏥|—|○|⌭|◎|⌯|⌒|⌓|↗|⌰)|(?:position|perp(?:endicularity)?|parallel(?:ism)?|flatness|runout))\s+(?:[Ø⌀@]\s*)?\d+(?:\.\d+)?(?:\s*[ⓂⓁⓈML])?(?:\s+[A-Z])+",
+        r"\[([⌖∥⫽⟂⊥∠⏥⎯⏤—○◯⌭◎⌯⌒⌓↗⌰]|position|parallelism|perpendicularity|angularity|flatness|straightness|circularity|roundness|cylindricity|concentricity|symmetry|profile\s+of\s+a\s+(?:line|surface)|(?:circular|total)\s+runout|runout)[^\]]+\]",
+        r"(?:(?:⌖|∥|⫽|⟂|⊥|∠|⏥|⎯|⏤|○|◯|⌭|◎|⌯|⌒|⌓|↗|⌰)|(?:true\s+position|position|perp(?:endicularity)?|parallel(?:ism)?|angularity|flatness|straightness|circularity|cylindricity|concentricity|symmetry|(?:circular|total)\s+runout|runout))\s+(?:[Ø⌀@]\s*)?\d+(?:\.\d+)?(?:\s*[ⓂⓁⓈML])?(?:\s+[A-Z])*",
     ]
 
     for pat in patterns:
         for m in re.finditer(pat, text, re.IGNORECASE):
             raw = m.group(0).strip()
             parsed = parse_feature_control_frame(raw)
-            if parsed and parsed["raw"] not in seen:
+            if (
+                parsed
+                and parsed.get("tolerance") is not None
+                and is_valid_gdt_control(
+                    control_key=parsed.get("control_key"),
+                    category=parsed.get("category"),
+                    symbol=parsed.get("symbol"),
+                    raw=parsed.get("raw"),
+                )
+                and parsed["raw"] not in seen
+            ):
                 seen.add(parsed["raw"])
                 results.append(parsed)
 
-    # Also scan dimensions list for GD&T notes
+    # Also scan dimensions list for genuine GD&T FCFs only
     if dimensions:
         for d in dimensions:
-            note = str(d.get("original_text") or d.get("name") or "") + " " + str(d.get("unit") or "")
+            note = str(d.get("original_text") or d.get("name") or "").strip()
+            if not note:
+                continue
             parsed = parse_feature_control_frame(note)
-            if parsed and parsed["raw"] not in seen:
+            if (
+                parsed
+                and parsed.get("tolerance") is not None
+                and is_valid_gdt_control(
+                    control_key=parsed.get("control_key"),
+                    category=parsed.get("category"),
+                    symbol=parsed.get("symbol"),
+                    raw=parsed.get("raw"),
+                )
+                and parsed["raw"] not in seen
+            ):
                 seen.add(parsed["raw"])
                 results.append(parsed)
 

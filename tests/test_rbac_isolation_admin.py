@@ -133,7 +133,7 @@ def test_role_matrix_and_self_register_locked_to_tier1(isolated_env):
     assert "admin" in ROLE_PROFILES["Admin"]["allowed_steps"]
     assert 7 in ROLE_PROFILES["Tier 4"]["allowed_steps"]
     assert 7 not in ROLE_PROFILES["Tier 3"]["allowed_steps"]
-    assert ROLE_PROFILES["Tier 2"]["allowed_steps"] == [1, 2, 4, 8, 9, "admin"]
+    assert ROLE_PROFILES["Tier 2"]["allowed_steps"] == [1, 2, 4, 8, 9, 10, "admin"]
     assert ROLE_PROFILES["Tier 1"]["allowed_steps"] == [1, 2, 4, "admin"]
 
     # Public signup trying to pass "Admin" must be strictly locked down to Tier 1

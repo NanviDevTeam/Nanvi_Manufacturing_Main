@@ -53,11 +53,12 @@ from inspection.validate import render_debug_overlay
 logger = logging.getLogger(__name__)
 
 EXCEL_COLUMNS: tuple[str, ...] = (
-    "Item",
-    "Balloon #",
-    "View",
-    "Type",
-    "Characteristic",
+    "Serial / Balloon Number",
+    "Name / Part Description",
+    "Category",
+    "Specification",
+    "Description",
+    "Key Parameter",
     "Unit",
     "Nominal",
     "Tol+",
@@ -67,7 +68,6 @@ EXCEL_COLUMNS: tuple[str, ...] = (
     "Suggested method",
     "Measured",
     "Result",
-    "Notes",
 )
 
 EXCEL_ERROR_TOKENS: frozenset[str] = frozenset(
@@ -352,21 +352,41 @@ def build_report_rows(
             it.get("balloon_source")
             or ("existing" if (has_bnum and category in ("inspectable", "note")) else "none")
         )
+        auto_notes = "; ".join(notes_parts)
+        if "description" in it and it["description"] is not None:
+            desc_text = str(it["description"]).strip()
+        else:
+            desc_text = auto_notes
+        if "parameter" in it and it["parameter"] is not None:
+            param_text = str(it["parameter"]).strip()
+        else:
+            param_text = orig_val
+        part_desc_text = str(it.get("part_description") or "").strip()
+        cls_tag = str(p.get("classification") or "none").strip() or "none"
+        key_param_display = "" if cls_tag.lower() == "none" else cls_tag
+        if it.get("view_label") is not None:
+            view_text = str(it.get("view_label"))
+        else:
+            view_text = "Sheet" if category in ("datum", "note") else "Unassigned"
 
         return {
             "item": idx,
             "balloon": balloon_cell,
             "balloon_numbers": list(bnums_list) if isinstance(bnums_list, list) else ([it.get("balloon_number")] if it.get("balloon_number") is not None else []),
             "source": b_source,
-            "classification": p.get("classification") or "none",
+            "parameter": param_text,
+            "part_description": part_desc_text,
+            "classification": cls_tag,
+            "key_parameter": key_param_display,
             "badge_shape": it.get("badge_shape") or p.get("badge_shape") or "",
             "balloon_color": it.get("balloon_color") or p.get("balloon_color") or "",
             "association_method": it.get("association_method"),
             "bbox": list(it["bbox"]) if it.get("bbox") else None,
             "balloon_bbox": list(it["balloon_bbox"]) if it.get("balloon_bbox") else None,
-            "view": str(it.get("view_label") or ("Sheet" if category in ("datum", "note") else "Unassigned")),
+            "view": view_text,
             "type": _row_type_label(it),
             "characteristic": char_text,
+            "specification": char_text,
             "original_value": orig_val,
             "unit": bounds["unit"],
             "nominal": bounds["nominal"],
@@ -378,7 +398,8 @@ def build_report_rows(
             "suggested_method": suggest_inspection_method(it),
             "measured": None,
             "result": "REF" if category == "reference" else ("-" if category in ("datum", "note") else ""),
-            "notes": "; ".join(notes_parts),
+            "description": desc_text,
+            "notes": desc_text,
             "category": category,  # inspectable | reference | datum | note
             "confidence": round(conf, 4),
             "needs_review": needs_rev,
@@ -745,7 +766,7 @@ def _populate_notes_summary_sheet(
     r += 1
 
     has_data = last_report_row >= 2
-    rng = f"'Inspection Report'!N2:N{last_report_row}"
+    rng = f"'Inspection Report'!O2:O{last_report_row}"
     f_pass = f'=COUNTIF({rng},"PASS")' if has_data else 0
     f_fail = f'=COUNTIF({rng},"FAIL")' if has_data else 0
     f_pend = f'=COUNTIF({rng},"")' if has_data else 0
@@ -964,7 +985,8 @@ def export_excel(
         cell.border = border_cell
     ws.row_dimensions[1].height = 24
 
-    extracted_input_cols = {2, 3, 4, 5, 6, 7, 8, 9}  # Balloon#, View, Type, Char, Unit, Nominal, Tol+, Tol-
+    # Extracted / editable inputs: Serial/Balloon#, Name/Part Desc, Category, Spec, Key Param, Unit, Nominal, Tol+, Tol-
+    extracted_input_cols = {1, 2, 3, 4, 6, 7, 8, 9, 10}
 
     for offset, row in enumerate(rows):
         r = 2 + offset
@@ -988,27 +1010,29 @@ def export_excel(
         if cat == "inspectable":
             if mode == "max_only":
                 min_cell_val: Any = 0.0
-                max_cell_val: Any = f"=G{r}+H{r}"
-                res_cell_val: Any = f'=IF(M{r}="","",IF(AND(M{r}>=J{r},M{r}<=K{r}),"PASS","FAIL"))'
+                max_cell_val: Any = f"=H{r}+I{r}"
+                res_cell_val: Any = f'=IF(N{r}="","",IF(AND(N{r}>=K{r},N{r}<=L{r}),"PASS","FAIL"))'
             elif mode == "min_only":
-                min_cell_val = f"=G{r}-I{r}"
+                min_cell_val = f"=H{r}-J{r}"
                 max_cell_val = None
-                res_cell_val = f'=IF(M{r}="","",IF(M{r}>=J{r},"PASS","FAIL"))'
+                res_cell_val = f'=IF(N{r}="","",IF(N{r}>=K{r},"PASS","FAIL"))'
             else:
-                min_cell_val = f"=G{r}-I{r}"
-                max_cell_val = f"=G{r}+H{r}"
-                res_cell_val = f'=IF(M{r}="","",IF(AND(M{r}>=J{r},M{r}<=K{r}),"PASS","FAIL"))'
+                min_cell_val = f"=H{r}-J{r}"
+                max_cell_val = f"=H{r}+I{r}"
+                res_cell_val = f'=IF(N{r}="","",IF(AND(N{r}>=K{r},N{r}<=L{r}),"PASS","FAIL"))'
         else:
             min_cell_val = None
             max_cell_val = None
             res_cell_val = row["result"]
 
+        serial_balloon = row["balloon"] if row["balloon"] not in (None, "") else row["item"]
         values = (
-            row["item"],
-            row["balloon"],
-            row["view"],
+            serial_balloon,
+            row.get("part_description", ""),
             row["type"],
-            row["characteristic"],
+            row.get("specification") if row.get("specification") is not None else row["characteristic"],
+            row.get("description") if row.get("description") is not None else row["notes"],
+            row.get("key_parameter", ""),
             row["unit"],
             row["nominal"],
             row["tol_plus"],
@@ -1018,7 +1042,6 @@ def export_excel(
             row["suggested_method"],
             None,  # Measured (empty)
             res_cell_val,
-            row["notes"],
         )
 
         for col_idx, val in enumerate(values, start=1):
@@ -1027,50 +1050,50 @@ def export_excel(
 
             # Fonts
             if is_grey_row:
-                c.font = font_grey_bold if (cat == "reference" and col_idx in (2, 14)) else font_grey
+                c.font = font_grey_bold if (cat == "reference" and col_idx in (1, 15)) else font_grey
             elif col_idx in extracted_input_cols:
-                c.font = font_blue_bold if col_idx == 2 else font_blue
-            elif col_idx == 14:
+                c.font = font_blue_bold if col_idx == 1 else font_blue
+            elif col_idx == 15:
                 c.font = font_black_bold
             else:
                 c.font = font_black
 
-            # Fills (Measured col 13 is ALWAYS bright yellow on inspectable rows, grey on REF/datum/note)
-            if col_idx == 13 and not is_grey_row:
+            # Fills (Measured col 14 is ALWAYS bright yellow on inspectable rows, grey on REF/datum/note)
+            if col_idx == 14 and not is_grey_row:
                 c.fill = fill_yellow
             elif base_fill is not None:
                 c.fill = base_fill
 
             # Alignments & number formats
-            if col_idx in (1, 2, 6, 14):
+            if col_idx in (1, 6, 7, 15):
                 c.alignment = Alignment(horizontal="center", vertical="center")
-            elif col_idx in (7, 8, 9, 10, 11, 13):
+            elif col_idx in (8, 9, 10, 11, 12, 14):
                 c.alignment = Alignment(horizontal="right", vertical="center")
-                if isinstance(val, (int, float)) or (isinstance(val, str) and val.startswith("=") and col_idx in (10, 11)):
+                if isinstance(val, (int, float)) or (isinstance(val, str) and val.startswith("=") and col_idx in (11, 12)):
                     c.number_format = "0.###"
             else:
-                c.alignment = Alignment(horizontal="left", vertical="center", wrap_text=(col_idx in (5, 12, 15)))
+                c.alignment = Alignment(horizontal="left", vertical="center", wrap_text=(col_idx in (2, 4, 5, 13)))
 
     last_row = max(1, 1 + len(rows))
     ws.freeze_panes = "A2"
     ws.auto_filter.ref = f"A1:O{last_row}"
 
     col_widths = {
-        1: 7,   # Item
-        2: 11,  # Balloon #
-        3: 16,  # View
-        4: 15,  # Type
-        5: 26,  # Characteristic
-        6: 8,   # Unit
-        7: 11,  # Nominal
-        8: 10,  # Tol+
-        9: 10,  # Tol-
-        10: 11, # Min
-        11: 11, # Max
-        12: 28, # Suggested method
-        13: 13, # Measured
-        14: 11, # Result
-        15: 42, # Notes
+        1: 14,  # Serial / Balloon Number
+        2: 26,  # Name / Part Description
+        3: 15,  # Category
+        4: 26,  # Specification
+        5: 38,  # Description
+        6: 14,  # Key Parameter
+        7: 8,   # Unit
+        8: 11,  # Nominal
+        9: 10,  # Tol+
+        10: 10, # Tol-
+        11: 11, # Min
+        12: 11, # Max
+        13: 28, # Suggested method
+        14: 13, # Measured
+        15: 11, # Result
     }
     for c_idx, width in col_widths.items():
         ws.column_dimensions[get_column_letter(c_idx)].width = width
@@ -1199,7 +1222,7 @@ def export_pdf(
         overlay_buf.seek(0)
 
     styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle("Cell", parent=styles["BodyText"], fontName="Helvetica", fontSize=6.8, leading=8.2, textColor=colors.HexColor("#0F172A")))
+    styles.add(ParagraphStyle("Cell", parent=styles["BodyText"], fontName="Helvetica", fontSize=6.3, leading=7.7, textColor=colors.HexColor("#0F172A")))
     styles.add(ParagraphStyle("CellBold", parent=styles["Cell"], fontName="Helvetica-Bold"))
     styles.add(ParagraphStyle("CellBlue", parent=styles["Cell"], textColor=colors.HexColor("#0000CC")))
     styles.add(ParagraphStyle("CellGrey", parent=styles["Cell"], textColor=colors.HexColor("#4B5563")))
@@ -1295,7 +1318,7 @@ def export_pdf(
 
     # Inspection Report Table (exact same 15 columns)
     story.append(Paragraph("Inspection Characteristics Table", styles["SecHdr"]))
-    col_widths_mm = [10, 14, 19, 17, 31, 9, 14, 11, 11, 12, 12, 33, 16, 13, 45]  # sum = 277 mm (= landscape A4 inner width)
+    col_widths_mm = [14, 31, 16, 33, 42, 13, 9, 13, 11, 11, 12, 12, 31, 16, 13]  # sum = 277 mm (= landscape A4 inner width)
     table_data: list[list[Any]] = [[_p(c, styles["HdrCell"]) for c in EXCEL_COLUMNS]]
     style_cmds: list[Any] = [
         ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E293B")),
@@ -1314,14 +1337,16 @@ def export_pdf(
 
         st_norm = styles["CellGrey"] if is_grey else styles["Cell"]
         st_in = styles["CellGrey"] if is_grey else styles["CellBlue"]
+        serial_balloon = r["balloon"] if r["balloon"] not in (None, "") else r["item"]
 
         table_data.append(
             [
-                _p(r["item"], st_norm),
-                _p(r["balloon"], styles["CellGrey"] if is_grey else styles["CellBold"]),
-                _p(r["view"], st_in),
+                _p(serial_balloon, styles["CellGrey"] if is_grey else styles["CellBold"]),
+                _p(r.get("part_description", ""), st_in),
                 _p(r["type"], st_in),
-                _p(r["characteristic"], st_in),
+                _p(r.get("specification") if r.get("specification") is not None else r["characteristic"], st_in),
+                _p(r.get("description") if r.get("description") is not None else r["notes"], st_norm),
+                _p(r.get("key_parameter", ""), st_in),
                 _p(r["unit"], st_in),
                 _p(_fmt_num(r["nominal"]), st_in),
                 _p(_fmt_num(r["tol_plus"]), st_in),
@@ -1331,7 +1356,6 @@ def export_pdf(
                 _p(r["suggested_method"], st_norm),
                 _p("", st_norm),
                 _p(r["result"], styles["CellBold"] if r["result"] == "REF" else st_norm),
-                _p(r["notes"], st_norm),
             ]
         )
         if is_grey:
@@ -1343,8 +1367,8 @@ def export_pdf(
                 style_cmds.append(("BACKGROUND", (0, row_idx), (-1, row_idx), colors.HexColor("#FEF3C7")))
             elif row_idx % 2 == 0:
                 style_cmds.append(("BACKGROUND", (0, row_idx), (-1, row_idx), colors.HexColor("#F8FAFC")))
-            # Yellow empty Measured cell
-            style_cmds.append(("BACKGROUND", (12, row_idx), (12, row_idx), colors.HexColor("#FFF59D")))
+            # Yellow empty Measured cell (column index 13)
+            style_cmds.append(("BACKGROUND", (13, row_idx), (13, row_idx), colors.HexColor("#FFF59D")))
 
     boc_table = Table(
         table_data,
