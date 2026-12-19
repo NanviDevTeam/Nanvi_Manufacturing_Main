@@ -1255,7 +1255,12 @@ def _extract_turned_features(
             explicit_length_dims = [
                 d for d in axial_section_dims
                 if d.get("pulley_axial_envelope_candidate")
-                or re.search(r"(?:±|\+/-|\+\s*\d+(?:[.,]\d+)?\s*/\s*-\s*\d)", d["text"])
+                or d.get("tol_plus") is not None
+                or d.get("tol_minus") is not None
+                or re.search(
+                    r"(?:±|\+/-|[+\-]?\s*\d+(?:[.,]\d+)?\s*/\s*[+\-]?\s*\d+(?:[.,]\d+)?|\s-\s*\d+(?:[.,]\d+)?)",
+                    d["text"],
+                )
             ]
             axial_candidates = explicit_length_dims or axial_section_dims
     if estimated_outer and len(unique_envelope) < 2:
@@ -1409,8 +1414,36 @@ def _extract_turned_features(
     for cb in cbore_entries:
         d = cb["dim"]
         dep_val = cb["depth"]
+        depth_dim_ref = cb["depth_dim"]
+        depth_estimated = False
         qty = d["qty"]
         at = "both_ends" if qty == 2 else ("top" if qty == 1 else f"{qty}_locations")
+        if (
+            dep_val is None
+            and at == "both_ends"
+            and len(cbore_entries) == 1
+            and length_val is not None
+            and d["view_type"] == "section"
+            and bool(thru_candidates)
+        ):
+            unmatched_section_lands = [
+                dim for dim in lin_dims
+                if dim.get("view_id") == d.get("view_id")
+                and dim.get("view_type") == "section"
+                and dim.get("id") != (length_dim or {}).get("id")
+                and dim.get("id") not in used_depth_ids
+                and dim.get("id") not in {g.get("id") for g in groove_pitch_dims}
+                and dim["cls"] != "depth"
+                and not _CBORE_RE.search(dim["text"])
+                and 0.15 * length_val < dim["nominal"] < length_val - 0.5
+            ]
+            if len(unmatched_section_lands) == 1:
+                land_dim = unmatched_section_lands[0]
+                dep_val = round((length_val - float(land_dim["nominal"])) / 2.0, 4)
+                depth_dim_ref = land_dim
+                depth_estimated = True
+                if land_dim.get("id") is not None:
+                    used_depth_ids.add(land_dim.get("id"))
         feat_cb: dict[str, Any] = {
             "type": "counterbore",
             "diameter": d["nominal"],
@@ -1420,10 +1453,15 @@ def _extract_turned_features(
             "unit": sheet_unit,
             **_provenance(d, d.get("view")),
         }
-        if cb["depth_dim"] is not None:
-            feat_cb["depth_source_dim_id"] = cb["depth_dim"].get("id")
-            feat_cb["depth_source_text"] = cb["depth_dim"].get("text")
-        if dep_val is None:
+        if depth_dim_ref is not None:
+            feat_cb["depth_source_dim_id"] = depth_dim_ref.get("id")
+            feat_cb["depth_source_text"] = depth_dim_ref.get("text")
+        if depth_estimated:
+            feat_cb["depth_association_estimated"] = True
+            warnings.append(
+                f"Symmetric counterbore Ø{d['nominal']:g} depth ({dep_val:g} {sheet_unit} per end) was derived from overall width {length_val:g} minus center land {depth_dim_ref['nominal']:g} {sheet_unit}; confirm before manufacture."
+            )
+        elif dep_val is None:
             warnings.append(f"Counterbore Ø{d['nominal']:g} ({qty}x) is missing explicit depth dimension.")
         features.append(feat_cb)
 

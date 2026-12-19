@@ -2021,8 +2021,11 @@ function buildDims(box, mm, viewMeas) {
     "C"
   );
 
-  // 2. Add 3D PMI Leader Callouts pointing to top features (holes, bores, bosses, radii)
-  const features = (viewMeas?.all_features || []).slice(3, 8);
+  // 2. Add 3D PMI Leader Callouts pointing to top geometric features (skip 0 mm / GD&T / surface-finish rows)
+  const geoFeatures = (viewMeas?.all_features || []).filter(
+    (f) => !f.is_gdt && !f.is_surface_finish && Number(f.numeric_val) > 0 && !/^0(?:\.0+)?\s*mm$/i.test(String(f.value || "").trim())
+  );
+  const features = (geoFeatures.length > 5 ? geoFeatures.slice(0, 5) : geoFeatures);
   const anchors = [
     [new THREE.Vector3(ctr.x, max.y, ctr.z), new THREE.Vector3(ctr.x - off * 0.8, max.y + off * 1.1, ctr.z - off * 0.4)],
     [new THREE.Vector3(min.x + s.x * 0.22, max.y, min.z + s.z * 0.25), new THREE.Vector3(min.x - off * 0.7, max.y + off * 0.9, min.z - off * 0.5)],
@@ -2407,15 +2410,28 @@ function getViewMeasurementsData() {
       .filter((r) => r.category !== "datum" && r.category !== "note")
       .map((r) => {
         const mn = r.min, mx = r.max, nom = r.nominal;
+        const rType = String(r.type || "dim").toLowerCase();
+        const isGdt = rType.includes("gdt") || /^[⌖⊕⊥//▱↗◎⊙≡⌓⌒]/.test(String(r.characteristic || "").trim());
+        const isSurf = rType.includes("surface") || rType.includes("roughness") || /\bRa\b/i.test(String(r.characteristic || ""));
         let used = nom;
         if (vMode === "min" && mn != null) used = mn;
         else if (vMode === "max" && mx != null) used = mx;
         else if (vMode === "mean" && mn != null && mx != null) used = +((mn + mx) / 2).toFixed(4);
+        const numVal = (used != null && used !== "" && !Number.isNaN(Number(used))) ? Number(used) : null;
+        let displayVal = `${used ?? "-"} ${r.unit || u}`;
+        if (isGdt) {
+          displayVal = (numVal != null && numVal > 0) ? `${numVal} ${r.unit || u}` : (r.characteristic || "-");
+        } else if (isSurf && numVal != null && numVal > 0) {
+          displayVal = `Ra ${numVal}`;
+        }
         return {
           feature: r.characteristic || r.type || "-",
           category: `${r.type || "dim"} (${vMode})`,
-          value: `${used ?? "-"} ${r.unit || u}`,
-          point_value: used != null ? Number(used).toFixed(3) : "-",
+          value: displayVal,
+          point_value: (numVal != null && (!isGdt || numVal > 0)) ? numVal.toFixed(3) : "-",
+          numeric_val: (isGdt || isSurf) ? null : numVal,
+          is_gdt: isGdt,
+          is_surface_finish: isSurf,
           location: r.view || "Sheet",
           notes: `Nom: ${nom ?? "-"} | Tol+: ${r.tol_plus ?? "-"} | Tol-: ${r.tol_minus ?? "-"} | Min: ${mn ?? "-"} | Max: ${mx ?? "-"}`,
         };

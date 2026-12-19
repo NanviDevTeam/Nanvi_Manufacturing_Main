@@ -973,21 +973,28 @@ def test_dataset_drawings_export_models_without_title_block_scale_values(
         return
     if filename.startswith("27. i83453a1031_a_pulley"):
         outer = next(feature for feature in spec["features"] if feature["type"] == "outer_cylinder")
-        center_step = next(
+        bore = next(
             feature for feature in spec["features"]
-            if feature["type"] == "step" and feature["diameter"] == pytest.approx(46.96)
+            if feature["type"] == "through_hole" and feature["diameter"] == pytest.approx(46.96)
+        )
+        cbore = next(
+            feature for feature in spec["features"]
+            if feature["type"] == "counterbore" and feature["diameter"] == pytest.approx(57.0)
         )
         assert outer["diameter"] == pytest.approx(65.0)
         assert outer.get("estimated") is not True
-        assert center_step["length"] == pytest.approx(15.0)
-        assert center_step["at"] == "center"
-        assert center_step["length_association_estimated"] is True
+        assert bore["diameter"] == pytest.approx(46.96)
+        assert cbore["at"] == "both_ends"
+        assert cbore["depth"] == pytest.approx(5.5)
+        assert cbore["depth_association_estimated"] is True
         built = build_solid_from_features(spec, out_dir=tmp_path, stem=drawing_path.stem)
         assert built["ok"] is True
         assert built["solid_valid"] is True
         assert built["bounding_box_mm"]["xlen"] == pytest.approx(65.0)
         assert built["bounding_box_mm"]["ylen"] == pytest.approx(65.0)
         assert built["bounding_box_mm"]["zlen"] == pytest.approx(26.0)
+        # Drawing Note 20 calculated steel weight = 253 g -> ~32.2 cm³ (7.85 g/cm³)
+        assert built["volume_mm3"] / 1000.0 == pytest.approx(32.23, abs=0.5)
         return
 
     if filename.startswith("20.I8389_MM_sleeve"):

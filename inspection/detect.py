@@ -430,7 +430,7 @@ def _detect_circle_and_box_contours(
     )
     _, binary_ink = cv2.threshold(gray, 215, 255, cv2.THRESH_BINARY_INV)
     cnts_a, _ = cv2.findContours(binary_adap, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
-    cnts_b, _ = cv2.findContours(binary_ink, cv2.RETR_LIST, cv2.CHAIN_APPROX_SIMPLE)
+    cnts_b, hier_b = cv2.findContours(binary_ink, cv2.RETR_CCOMP, cv2.CHAIN_APPROX_SIMPLE)
     cnts = list(cnts_a) + list(cnts_b)
 
     min_r = max(7.0, min_dim * 0.0055)
@@ -440,6 +440,37 @@ def _detect_circle_and_box_contours(
 
     circles: list[dict[str, Any]] = []
     boxes: list[dict[str, Any]] = []
+
+    # Leader-touched circular balloons: when a leader line touches the outside of a circular balloon,
+    # its outer contour merges with the leader, but the interior closed circle hole (RETR_CCOMP child)
+    # remains a crisp circle! Harvest intact circular child holes directly.
+    if hier_b is not None:
+        h_arr_b = hier_b[0]
+        for idx_c, c_h in enumerate(cnts_b):
+            if int(h_arr_b[idx_c][3]) == -1:
+                continue  # only interior holes
+            area_h = cv2.contourArea(c_h)
+            if area_h < 60:
+                continue
+            xh, yh, bwh, bhh = cv2.boundingRect(c_h)
+            if any(_bbox_contains_center(ex, [xh, yh, bwh, bhh]) for ex in excluded_boxes):
+                continue
+            peri_h = cv2.arcLength(c_h, True)
+            if peri_h <= 0:
+                continue
+            circ_h = 4.0 * math.pi * area_h / (peri_h * peri_h)
+            if 0.74 <= (bwh / max(1, bhh)) <= 1.35 and circ_h >= 0.72:
+                (cxh, cyh), rh = cv2.minEnclosingCircle(c_h)
+                if min_r <= rh <= max_r and (area_h / (math.pi * rh * rh)) >= 0.68:
+                    r_pad = rh + 2.5
+                    circles.append(
+                        {
+                            "cx": float(cxh),
+                            "cy": float(cyh),
+                            "r": float(r_pad),
+                            "bbox": [int(cxh - r_pad), int(cyh - r_pad), int(2 * r_pad), int(2 * r_pad)],
+                        }
+                    )
 
     for c in cnts:
         area = cv2.contourArea(c)
@@ -4447,6 +4478,7 @@ def detect_items(
         filtered_cands.append(c_it)
     candidates = filtered_cands
     dual_raw_candidates: list[dict[str, Any]] = []
+    pending_over_qualifiers: list[dict[str, Any]] = []
 
     for cand in candidates:
         bbox = [int(v) for v in cand["bbox"][:4]]
@@ -4892,27 +4924,7 @@ def detect_items(
             over_clean = re.sub(r"(?<=\d)\s*#\s*(?=\d)", "±", over_clean)
             if not over_clean.upper().startswith("OVER"):
                 over_clean = f"OVER {over_clean}"
-            parent_it = next(
-                (
-                    it for it in reversed(items)
-                    if it.cls in ("diameter_dim", "linear_dim")
-                    and by_o > it.bbox[1] + 2
-                    and -18 <= (by_o - (it.bbox[1] + it.bbox[3])) <= 55
-                    and abs(ocx - (it.bbox[0] + it.bbox[2] / 2.0)) <= max(165, bw_o * 2)
-                ),
-                None,
-            )
-            if parent_it is not None:
-                if "OVER" not in parent_it.text.upper():
-                    parent_it.text = f"{parent_it.text} {over_clean}".strip()
-                    if isinstance(parent_it.parsed, dict):
-                        parent_it.parsed["raw_text"] = parent_it.text
-                ux0 = min(parent_it.bbox[0], bx_o)
-                uy0 = min(parent_it.bbox[1], by_o)
-                ux1 = max(parent_it.bbox[0] + parent_it.bbox[2], bx_o + bw_o)
-                uy1 = max(parent_it.bbox[1] + parent_it.bbox[3], by_o + bh_o)
-                parent_it.bbox = [ux0, uy0, ux1 - ux0, uy1 - uy0]
-                claimed_bboxes.append(bbox)
+            pending_over_qualifiers.append({"bbox": list(bbox), "text": over_clean})
             continue
         # Skip short stray numeric tokens sitting right on the padded title-block border (e.g. "3" / ".3")
         _tb_box_pad = (layout.get("title_block") or {}).get("bbox")
@@ -4956,16 +4968,21 @@ def detect_items(
         if pdim is not None:
             text_out = re.sub(r"(?<=[\d°A-Za-z])\s*-\s*$", "", text.strip())
             text_out = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", text_out)
-            text_out = re.sub(r"(?<=\d)\s*\$(?=\s|$|[±+\-/])", "°", text_out)
+            text_out = re.sub(r"(\d)\.,(\d)", r"\1.\2", text_out)
+            text_out = re.sub(r"(?<=\d)\s*\$(?=\s|$|[±+\-/#])", "°", text_out)
+            text_out = re.sub(r"(?<=\d)\s*'(?=\s*$)", "°", text_out)
             text_out = re.sub(r"(?<=[\d°])\s*#\s*(?=\d+(?:[.,]\d+)?)", " ±", text_out)
             text_out = re.sub(r"(?<=\d)\s*\*\s*(?=(?:0[.,]\d+|[.,]\d+))", "±", text_out)
             text_out = re.sub(r"^(\d+)\.0\.(\d{1,2})$", r"\1 +0/-0.\2", text_out)
+            text_out = re.sub(r"^(\d+(?:[.,]\d+)?)\s*[xX×]\s*450\s*$", r"\1x45°", text_out)
+            text_out = re.sub(r"^①\s*(?=\d)", "Ø", text_out)
             if not re.search(r"\b(?:PLACES?|PLS\.?)\b", text_out, re.I):
-                text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)[@Qβ](?=\d|[.,]\d)", r"\1Ø", text_out)
+                text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)[@Qβ]\s*(?=\d|[.,]\d)", r"\1Ø", text_out)
             else:
                 text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)[Qβ](?=\d|[.,]\d)", r"\1Ø", text_out)
             text_out = re.sub(r"^(\d+\s*[xX×]\s*)D(?=\d)", r"\1Ø", text_out)
-            text_out = re.sub(r"^0(?=[1-9]\d*(?:[.,]\d+)?\s*(?:±|[+-]\s*\d))", "Ø", text_out)
+            text_out = re.sub(r"^D(?=\d{2,3}(?:[.,]\d+)?(?:\s|$|[±+\-/]))", "Ø", text_out)
+            text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)0(?=[1-9]\d*(?:[.,]\d+)?)", r"\1Ø", text_out)
             if pdim.get("type") == "linear" and not pdim.get("is_thickness") and not re.search(
                 r"^\s*(?:[Ø⌀ø∅ΦφR°]|\d+\s*[xX×]\s*R\s*\d)|\bDIA\b", text, re.I
             ):
@@ -5114,6 +5131,38 @@ def detect_items(
                     source=src,
                     parsed=spec_parsed,
                 )
+
+    # 3g-0. Attach held "OVER <val> [GAUGE/GAGE BALL]" qualifiers onto the primary dimension directly above
+    # (done after Pass 3e so candidate ordering never breaks attachment, e.g. "Ø146.03±0.35" + "OVER 2.5 ±0.01 GAUGE BALL")
+    for ov in pending_over_qualifiers:
+        bx_o, by_o, bw_o, bh_o = [int(v) for v in ov["bbox"][:4]]
+        ocx = bx_o + bw_o / 2.0
+        over_clean = ov["text"]
+        best_parent = None
+        best_p_sc = 1e9
+        for it in items:
+            if it.in_ignored_view or it.cls not in ("diameter_dim", "linear_dim"):
+                continue
+            if by_o <= it.bbox[1] + 2:
+                continue
+            dy_p = by_o - (it.bbox[1] + it.bbox[3])
+            dx_p = abs(ocx - (it.bbox[0] + it.bbox[2] / 2.0))
+            if -18 <= dy_p <= 55 and dx_p <= max(165.0, bw_o * 2.0):
+                sc_p = abs(dy_p) * 2.0 + dx_p
+                if sc_p < best_p_sc:
+                    best_p_sc = sc_p
+                    best_parent = it
+        if best_parent is not None:
+            if "OVER" not in best_parent.text.upper():
+                best_parent.text = f"{best_parent.text} {over_clean}".strip()
+                if isinstance(best_parent.parsed, dict):
+                    best_parent.parsed["raw_text"] = best_parent.text
+            ux0 = min(best_parent.bbox[0], bx_o)
+            uy0 = min(best_parent.bbox[1], by_o)
+            ux1 = max(best_parent.bbox[0] + best_parent.bbox[2], bx_o + bw_o)
+            uy1 = max(best_parent.bbox[1] + best_parent.bbox[3], by_o + bh_o)
+            best_parent.bbox = [ux0, uy0, ux1 - ux0, uy1 - uy0]
+            claimed_bboxes.append(ov["bbox"])
 
     # 3g-1. Attach stacked "+upper / lower" tolerance fragments directly right of tolerance-missing nominals (e.g. "31.3" + "+0.1" + "0")
     _signed_tol_re = re.compile(r"^[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)$")

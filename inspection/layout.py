@@ -30,6 +30,12 @@ _TITLE_BLOCK_KEYWORDS = (
     "WEIGHT", "MASS", "UNIT", "UNITS", "THIRD ANGLE", "FIRST ANGLE", "VIEWS TO ISO", "PROJECTION",
     "SHEET", "TOLERANCE", "UNLESS", "SIZE", "DATE", "DO NOT SCALE", "NICHT ABMESSEN",
     "SOLIDWORKS", "AUTOCAD", "INVENTOR", "CREO",
+    # Multilingual title block headers (French, Spanish/Portuguese, Dutch, Turkish, Russian/GOST)
+    "ECHELLE", "FEUILLE", "AUTEUR", "SOUDAGE", "DESSINE",
+    "ESCALA", "UNIDADES", "HOJA", "FECHA", "DIBUJADO", "REVISADO", "PAGINA", "DIBUJO",
+    "BENAMING", "SCHAAL", "MATERIAAL", "MAATEENHEID", "TEKENINGNR", "FORMAAT", "GETEKEND", "TOLERANTIES",
+    "PROJE ADI", "PARCA ADI", "RESIM NO", "MALZEME", "CINSI", "STOK ADI", "ROTA", "SERI NO", "ADET", "OLCEK",
+    "МАСШТАБ", "ЛИСТ", "МАССА", "ГОСТ",
 )
 _REVISION_KEYWORDS = (
     "REVISION", "REVISIONS", "REV", "ECN", "ECO", "ECR", "DESCRIPTION", "ZONE", "CHG",
@@ -44,6 +50,9 @@ _LEGEND_KEYWORDS = (
 _PART_TABLE_KEYWORDS = (
     "PART NO", "PART NUMBER", "PARTS LIST", "BILL OF MATERIALS", "BOM",
     "COMMENTS", "ITEM NO", "QTY", "DESCRIPTION", "THREAD",
+    # Multilingual BOM, Bend Tables, and Process Routing Tables
+    "TEN CHI TIET", "VAT LIEU", "GHI CHU", "NO.",
+    "DIRECTION", "INNER RADIUS", "BEND", "SATIN ALMA", "LAZER", "BUKUM", "KESME", "DELME", "MONTAJ",
 )
 _NOTES_KEYWORDS = (
     "NOTES", "GENERAL NOTES", "UNLESS OTHERWISE SPECIFIED", "MATERIAL",
@@ -1241,7 +1250,7 @@ def _detect_part_table(
         return any(_iou(b, eb) > 0.25 or _pt_in_bbox(*_bbox_center(b), eb, pad=4) for eb in excluded)
 
     part_hdr_rx = re.compile(
-        r"\b(?:PART\s*NO\.?|PART\s*NUMBER|PARTS\s*LIST|BILL\s*OF\s*MATERIALS|BOM|ITEM\s*NO\.?|S\.?\s*NO\.?)\b",
+        r"\b(?:PART\s*NO\.?|PART\s*NUMBER|PARTS\s*LIST|BILL\s*OF\s*MATERIALS|BOM|ITEM\s*NO\.?|S\.?\s*NO\.?|NO\.?\s+TEN\s+CH|DIRECTION\s+ANGLE|INNER\s+RADIUS|SATIN\s+ALMA)\b",
         re.I,
     )
     variant_code_rx = re.compile(r"\b[A-Z0-9]{4,}\s*[-–]\s*\d{3,}\b")
@@ -1254,15 +1263,18 @@ def _detect_part_table(
         if _overlaps_excl(tbl):
             continue
         area_frac = (tbl[2] * tbl[3]) / float(max(W * H, 1))
-        if area_frac > 0.16:
+        if area_frac > 0.28:
             continue
         hits, inside = _score_tokens_in_box(tbl, tokens, _PART_TABLE_KEYWORDS)
         blob = " ".join(str(t["text"]).upper() for t in inside)
         has_hdr = bool(part_hdr_rx.search(blob))
         has_variant = bool(variant_code_rx.search(blob))
         has_comments = "COMMENTS" in blob or "DESCRIPTION" in blob
-        if has_hdr and (has_variant or has_comments or hits >= 2):
-            score = hits * 2.0 + (3.0 if has_variant else 0.0) + (2.0 if has_comments else 0.0)
+        has_bom_cols = ("NO." in blob and any(k in blob for k in ("QTY", "QR.", "SUS", "ISO 4762", "TEN CH")))
+        has_bend_cols = ("DIRECTION" in blob and "ANGLE" in blob and ("RADIUS" in blob or "DOWN" in blob))
+        has_route_cols = sum(1 for k in ("LAZER", "BUKUM", "KESME", "DELME", "TORNA", "FREZE", "KAYNAK", "CNC", "MONTAJ") if k in blob) >= 3
+        if (has_hdr and (has_variant or has_comments or hits >= 2)) or has_bom_cols or has_bend_cols or has_route_cols:
+            score = hits * 2.0 + (3.0 if has_variant else 0.0) + (2.0 if has_comments else 0.0) + (4.0 if (has_bom_cols or has_bend_cols or has_route_cols) else 0.0)
             if score > best_score:
                 best_score = score
                 best_box = tbl
@@ -3426,7 +3438,7 @@ def _detect_and_classify_views(
 
 
 _EXPLICIT_VIEW_LABEL_RE = re.compile(
-    r"\b(?:SECTION\s+([A-Z]\s*[-–]?\s*[A-Z])|SEC\.?\s+([A-Z]\s*[-–]?\s*[A-Z])|DETAIL\s+([A-Z])|SCALE\s*[:=]?\s*(\d+(?:[.,]\d+)?\s*:\s*\d+(?:[.,]\d+)?))\b"
+    r"\b(?:(?:SECTION|CORTE|COUPE|SCHNITT)\s+([A-Z]\s*[-–]?\s*[A-Z])|SEC\.?\s+([A-Z]\s*[-–]?\s*[A-Z])|DETAIL\s+([A-Z])|SCALE\s*[:=]?\s*(\d+(?:[.,]\d+)?\s*:\s*\d+(?:[.,]\d+)?))\b"
     r"|(?:断面\s*([A-Z]\s*[-–]?\s*[A-Z])|([A-Z]\s*[-–]?\s*[A-Z])\s*断面|詳細\s*([A-Z])|尺度\s*[:=]?\s*(\d+\s*:\s*\d+))",
     re.I,
 )

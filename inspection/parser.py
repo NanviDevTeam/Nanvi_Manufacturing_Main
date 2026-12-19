@@ -252,7 +252,7 @@ def _normalize_ocr_text(raw: str) -> tuple[str, list[str], float]:
     orig_ws = s
     s = re.sub(r"\s+", " ", s).strip()
     # Normalize Pro/E CAD degree symbol '$' directly after a number (e.g. '4x45 $' -> '4x45°', '120 $' -> '120°')
-    s = re.sub(r"(?<=\d)\s*\$(?=\s|$|[±+\-/])", "°", s)
+    s = re.sub(r"(?<=\d)\s*\$(?=\s|$|[±+\-/#])", "°", s)
     # Fix superscript '+0'/'-0' misread as degree '°' before unilateral tolerance (e.g. '23°+0,1' -> '23 +0,1')
     s = re.sub(r"(\d+(?:[.,]\d+)?)\s*°\s*(?=[+-]\s*0(?:[.,]\d+)?(?:/|$|\s*[+-]))", r"\1 ", s)
 
@@ -785,7 +785,8 @@ def _parse_gdt_modifiers_and_datums(after_tol: str, raw: str, has_dia: bool) -> 
     if has_dia:
         modifiers.append("Ø")
     material_cond: str | None = None
-    rem_clean = re.sub(r"[\[\]|]+", " ", after_tol)
+    rem_clean = re.sub(r"@1|©", " Ⓜ ", after_tol)
+    rem_clean = re.sub(r"[\[\]|]+", " ", rem_clean)
     tokens = [tok.strip() for tok in rem_clean.split() if tok.strip()]
 
     datums: list[str] = []
@@ -799,6 +800,16 @@ def _parse_gdt_modifiers_and_datums(after_tol: str, raw: str, has_dia: bool) -> 
             stripped = re.sub(r"Ⓜ|\(M\)", "", tok, flags=re.IGNORECASE).strip()
             if stripped and re.fullmatch(r"[A-HJ-NP-Z](?:-[A-HJ-NP-Z])?", stripped) and stripped not in ("M", "L", "S", "P"):
                 datums.append(stripped)
+            continue
+        # OCR merged datum + MMC like "Cm" or "Am" or "Bm" (lowercase 'm' right after uppercase datum letter)
+        m_dm = re.fullmatch(r"([A-HJ-NP-Z])[mM]", tok)
+        if m_dm and m_dm.group(1) not in ("M", "L", "S", "P"):
+            if "MMC" not in modifiers:
+                modifiers.append("MMC")
+            if material_cond is None:
+                material_cond = "MMC"
+            if m_dm.group(1) not in datums:
+                datums.append(m_dm.group(1))
             continue
         if "Ⓛ" in tok or re.fullmatch(r"\(?L\)?", tok, re.IGNORECASE):
             if "LMC" not in modifiers:
@@ -894,12 +905,21 @@ def _parse_unrecognized_symbol_gdt(
     if not datums or len(datums) > 3 or extra_tokens:
         return None
 
-    # Require structural GD&T evidence so bare integers like "10 A" are never misclassified
+    # Require structural GD&T evidence so bare integers ("10 A") or OCR-glued single letters ("5.1B" from "5.18")
+    # are never misclassified as unrecognized GD&T frames (while preserving multi-datum bracketed OCR like "0. 3A[8]")
+    if (
+        not after_tol[:1].isspace()
+        and "|" not in raw
+        and "[" not in raw
+        and not re.match(r"^[ⓂⓁⓅⓈ(]", after_tol)
+        and len(datums) < 2
+    ):
+        return None
     has_pipes = "|" in raw
     has_dual = dual_res is not None
     has_mat_cond = material_cond is not None
     has_garbled_lead = bool(m_tol.group("garb")) or bool(re.match(r"^0{2,}(?:\.|,)", re.sub(r"^[|\s]+", "", raw)))
-    has_decimal_small_tol = ("." in val_s and tol_val < 10.0)
+    has_decimal_small_tol = ("." in val_s and tol_val < 5.0)
     if not (has_pipes or has_dual or has_mat_cond or has_garbled_lead or has_decimal_small_tol):
         return None
 
@@ -971,10 +991,16 @@ def parse_gdt_frame(text: str, default_unit: str = "mm") -> dict[str, Any] | Non
     work = re.sub(r"(^|[\s\[(|])\.\s+(?=\d)", r"\1.", work)
     work = re.sub(r"[⌀ø∅Φφ@β]", "Ø", work)
     work = re.sub(r"Ø[pPdDoO]\s*(?=0?\.\d)", "Ø", work)
-    # Leading 'n'/'D'/'Q' before decimal tolerance float inside GD&T frame (e.g. D0.25 -> Ø0.25, Qo.1 -> Ø0.1)
+    # Leading 'n'/'D'/'Q'/'0' before decimal tolerance float inside GD&T frame
+    # (e.g. D0.25 -> Ø0.25, Qo.1 -> Ø0.1, Q05 -> 0.05, '⌖ 0 0.1 M B M' -> '⌖ Ø0.1 M B M')
     work = re.sub(r"(^|[\s|])[DQ][oO](?=\.\d)", r"\1Ø0", work)
+    work = re.sub(r"(?<=[\s|⌖⊕⊥/▱↗◎⊙≡⌓⌒])Q0(?=\d)", "0.0", work)
     work = re.sub(r"(?<=[\s|])[nNDQ]\s*(?=0?\.\d)", "Ø", work)
     work = re.sub(r"(?<=[\s|])[nN]\s*(?=\d)", "Ø", work)
+    work = re.sub(r"(?<=[\s|⌖⊕⊥/▱↗◎⊙≡⌓⌒])\s*0\s+(?=0?\.\d)", " Ø", work)
+    work = re.sub(r"^\s*0\s+(?=0?\.\d+\s*(?:Ⓜ|\(?M\)?|[A-HJ-NP-Z]))", "Ø", work)
+    # Normalize OCR lowercase datum inside bracketed compartment like '[a|Cm' -> '| A | Cm'
+    work = re.sub(r"\[([a-hj-np-z])\|", lambda m: f"| {m.group(1).upper()} |", work)
 
     # Extract optional dual-unit bracket '[.008]' before datum matching
     work_clean, dual_res = _extract_gdt_dual_and_clean(work)
@@ -1020,6 +1046,12 @@ def parse_gdt_frame(text: str, default_unit: str = "mm") -> dict[str, Any] | Non
         tol_val = _to_float(m_glued_div2.group(2))
         if m_glued_div2.group(1) == "10":
             has_dia = True
+    # Reject bogus zero-value GD&T frames (e.g. OCR "// 00" or "— | 0")
+    if tol_val <= 0.0:
+        return None
+    # Reject OCR-hallucinated straightness frames on non-FCF text with huge integer values (e.g. "(71 — |4", "— |4")
+    if matched_char == "straightness" and tol_val >= 2.0 and not has_dia:
+        return None
     modifiers, material_cond, datums, _ = _parse_gdt_modifiers_and_datums(after_tol, raw, has_dia)
 
     conf = 0.95
@@ -1256,6 +1288,13 @@ def _extract_suffix_qualifiers(tail: str, qty: int) -> tuple[str, int, bool, lis
             notes.append(f"fit {fit_code}")
             t = prefix_t
 
+    m_pl = re.search(r"(?:^|\s)@\s*(\d+)\s*(?:PLACES?|PLS\.?)\b", t, re.IGNORECASE)
+    if m_pl:
+        if new_qty == 1:
+            new_qty = int(m_pl.group(1))
+        notes.append(f"{m_pl.group(1)} places")
+        t = (t[:m_pl.start()] + " " + t[m_pl.end():]).strip()
+
     m_sq = re.search(r"\b(\d+)\s*[xX×]\b", t)
     if m_sq:
         if new_qty == 1:
@@ -1322,8 +1361,15 @@ def parse_dimension(
     if not raw:
         return None
 
-    # Reject standalone quantity/location modifiers like "@6 PLACES" / "@5 PLS" so they never parse as Ø6/Ø5
+    # Reject standalone quantity/location modifiers ("@6 PLACES"), CAD volume/area stamps ("2330568.185 mm^3"),
+    # multilingual sheet counters ("1 de 1", "2 / 3", "1 sur 2"), and ISO 2553 weld process strings ("3x40(40) 111")
     if re.fullmatch(r"@\s*\d{1,3}\s*(?:PLACES?|PLS\.?)", raw, re.IGNORECASE):
+        return None
+    if re.search(r"\b(?:mm|cm|m|in)\s*\^\s*[23]\b", raw, re.IGNORECASE):
+        return None
+    if re.fullmatch(r"\d{1,2}\s*(?:de|sur|von|of|van)\s*\d{1,2}", raw, re.IGNORECASE):
+        return None
+    if re.search(r"[:：]\s*[（(]\s*\d+\s*[)）]|\b\d+\s*[xX×]\s*\d+\s*[（(]\s*\d+\s*[)）]", raw):
         return None
 
     # Do not accidentally parse a GD&T frame as a plain dimension
@@ -1376,8 +1422,52 @@ def parse_dimension(
         norm = pcd_re.sub("", norm).strip(" ,;:-")
         norm = re.sub(r"\b(?:ON|AT)\s*$", "", norm, flags=re.IGNORECASE).strip()
 
+    # Normalize international / OCR dimension idioms before structural pattern matching
+    extra_notes = list(norm_notes)
+    # OCR doubled decimal/comma ("0.,5" -> "0.5"), OCR prime for degree ("8X 45'" -> "8X 45°"),
+    # circled ① before digit ("①4" -> "Ø4"), "@ 70" -> "Ø70", "D86" -> "Ø86"
+    norm = re.sub(r"(\d)\.,(\d)", r"\1.\2", norm)
+    norm = re.sub(r"(?<=\d)\s*'(?=\s*$)", "°", norm)
+    norm = re.sub(r"^①\s*(?=\d)", "Ø", norm)
+    norm = re.sub(r"^@\s+(?=\d)", "Ø", norm)
+    norm = re.sub(r"^D(?=\d{2,3}(?:\.\d+)?(?:\s|$|[±+\-/]))", "Ø", norm)
+    # Compound labels: "12Hole-Ø20" -> "12X Ø20", "Ø50 Hole" -> "Ø50", "Center=100" -> "100", "R12 spherical" -> "SR12"
+    norm = re.sub(r"^(\d+)\s*Holes?\s*[-–:]\s*", r"\1X ", norm, flags=re.IGNORECASE)
+    norm = re.sub(r"\s+Holes?\s*$", "", norm, flags=re.IGNORECASE)
+    norm = re.sub(r"^Center\s*[:=]\s*", "", norm, flags=re.IGNORECASE)
+    if re.search(r"\bspherical\b", norm, re.IGNORECASE):
+        norm = re.sub(r"\bspherical\b", "", norm, flags=re.IGNORECASE).strip()
+        extra_notes.append("spherical")
+    # Prose hole patterns: "3 holes M8 depth 25", "8 holes M8 equidistant", "4 holes equally spaced on Ø40"
+    m_prose_pcd = re.match(
+        rf"^(\d+)\s*holes?\s+(?:equally\s+spaced|equidistant|eq\.?\s*sp\.?)\s+(?:on\s+)?(?:Ø|DIA\.?)?\s*({_NUM})(.*)$",
+        norm,
+        re.IGNORECASE,
+    )
+    if m_prose_pcd:
+        norm = f"{m_prose_pcd.group(1)}X Ø{m_prose_pcd.group(2)} {m_prose_pcd.group(3)}".strip()
+        extra_notes.append("equally spaced on PCD")
+    m_prose_thr = re.match(
+        r"^(\d+)\s*holes?\s+(M\d+(?:\.\d+)?(?:\s*[xX×]\s*\d+(?:\.\d+)?)?)(.*)$",
+        norm,
+        re.IGNORECASE,
+    )
+    if m_prose_thr:
+        tail_th = re.sub(r"\b(?:equidistant|equally\s+spaced)\b", "", m_prose_thr.group(3), flags=re.IGNORECASE).strip()
+        norm = f"{m_prose_thr.group(1)}X {m_prose_thr.group(2)} {tail_th}".strip()
+        if "equidistant" in m_prose_thr.group(3).lower():
+            extra_notes.append("equidistant")
+    # French chamfer ("10 à 45°") & prose chamfer ("Chamfer 5 at 45 deg.") & OCR "5x450" -> "5 x 45°"
+    norm = re.sub(rf"^({_NUM})\s*[àa]\s*(45|30|60)\s*(?:°|deg\.?)?", r"\1 x \2°", norm, flags=re.IGNORECASE)
+    norm = re.sub(rf"^CHAMFER\s+({_NUM})\s+at\s+({_NUM})\s*(?:deg\.?|°)", r"CHAMFER \1 x \2°", norm, flags=re.IGNORECASE)
+    norm = re.sub(rf"^({_NUM})\s*[xX×]\s*450\s*$", r"\1 x 45°", norm)
+    # Trailing "X<qty>" on radius (e.g. "R1.50X10" -> "10X R1.50")
+    m_r_trail_q = re.fullmatch(rf"(R\s*{_NUM})\s*[xX×]\s*(\d{{1,2}})", norm, re.IGNORECASE)
+    if m_r_trail_q:
+        norm = f"{m_r_trail_q.group(2)}X {m_r_trail_q.group(1)}"
+
     # Preserve measurement-method qualifiers like "OVER Ø2.5 GAGE BALL" while keeping primary diameter nominal
-    m_over = re.search(r"\s+\bOVER\s+(?:[Øgø⌀∅p]?\s*\d+(?:[.,]\d+)?)(?:\s+(?:GAGE\s*BALLS?|BALLS?|PINS?|WIRES?))?\s*$", norm, re.IGNORECASE)
+    m_over = re.search(r"\s+\bOVER\s+(?:[Øgø⌀∅p]?\s*\d+(?:[.,]\d+)?(?:\s*[±+\-]\s*\d+(?:[.,]\d+)?)?)(?:\s+(?:GAU?GE\s*BALLS?|BALLS?|PINS?|WIRES?))?\s*$", norm, re.IGNORECASE)
     if m_over:
         extra_notes.append(m_over.group(0).strip())
         norm = norm[: m_over.start()].strip(" ,;:-")
@@ -1390,8 +1480,14 @@ def parse_dimension(
     qty = 1
     m_qty = re.match(r"^(\d+)\s*[xX×]\s*(.+)$", norm)
     if m_qty:
-        qty = int(m_qty.group(1))
-        norm = m_qty.group(2).strip()
+        # Don't mistake chamfer "5x45°" or "3x45" for qty=5 on linear 45,
+        # while preserving bolt-circle angular spacing like "8X 45°" (qty=8, 45°).
+        is_bolt_angle = bool(re.match(r"^\d+X\s+45\s*°$", norm))
+        if is_bolt_angle or not re.fullmatch(r"45\s*°?", m_qty.group(2).strip()):
+            qty = int(m_qty.group(1))
+            norm = m_qty.group(2).strip()
+        else:
+            norm = f"{m_qty.group(1)} x 45°"
     hole_count = qty if pcd_diameter is not None else None
     if pcd_diameter is not None:
         count_match = re.search(r"\b(\d+)\s*(?:HOLES?|HOLS?)\b", norm, re.IGNORECASE)
@@ -1401,7 +1497,6 @@ def parse_dimension(
             norm = (norm[:count_match.start()] + norm[count_match.end():]).strip(" ,;:-")
             norm = re.sub(r"\s*[,;]\s*[,;]+\s*", " ", norm).strip(" ,;:-")
 
-    extra_notes = list(norm_notes)
     force_needs_review = False
     depth_val: float | None = None
     is_thickness = False

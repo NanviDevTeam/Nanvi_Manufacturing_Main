@@ -555,22 +555,43 @@ def _trace_leader_via_hough(
     b_diag = v_diags.get(b_vid) if b_vid is not None else None
     max_hop_seg = (0.55 * b_diag) if b_diag is not None else (0.45 * eff_sheet_diag)
 
-    # BFS across chained elbow/leader segments (max 4 hops)
+    # Precompute tight AABBs and lengths for fast O(1) spatial rejection during BFS
+    seg_meta: list[tuple[int, int, int, int, float]] = [
+        (
+            min(s[0], s[2]),
+            min(s[1], s[3]),
+            max(s[0], s[2]),
+            max(s[1], s[3]),
+            math.hypot(s[2] - s[0], s[3] - s[1]),
+        )
+        for s in segments
+    ]
+
+    # BFS across chained elbow/leader segments (max 3 hops, capped at 180 visited segments so
+    # touching a dense CAD part outline never floods thousands of mesh segments)
     depth_map: dict[int, int] = {i: 0 for i in start_indices}
     parent: dict[int, Optional[int]] = {i: None for i in start_indices}
     queue: deque[tuple[int, int]] = deque((i, 0) for i in start_indices)
     endpoint_gap = max(14.0, 0.60 * br)
+    max_visited_segs = 180
 
-    while queue:
+    while queue and len(depth_map) < max_visited_segs:
         cur, depth = queue.popleft()
-        if depth >= 4:
+        if depth >= 3:
             continue
         cx1, cy1, cx2, cy2 = segments[cur]
+        c_x0, c_y0, c_x1, c_y1, _ = seg_meta[cur]
+        c_x0_p = c_x0 - endpoint_gap
+        c_y0_p = c_y0 - endpoint_gap
+        c_x1_p = c_x1 + endpoint_gap
+        c_y1_p = c_y1 + endpoint_gap
         for j, (nx1, ny1, nx2, ny2) in enumerate(segments):
             if j in depth_map:
                 continue
-            n_len = math.hypot(nx2 - nx1, ny2 - ny1)
+            n_x0, n_y0, n_x1, n_y1, n_len = seg_meta[j]
             if n_len > max_hop_seg:
+                continue
+            if n_x1 < c_x0_p or n_x0 > c_x1_p or n_y1 < c_y0_p or n_y0 > c_y1_p:
                 continue
             d_join = min(
                 _point_to_segment_distance(cx1, cy1, nx1, ny1, nx2, ny2)[0],
@@ -582,6 +603,8 @@ def _trace_leader_via_hough(
                 depth_map[j] = depth + 1
                 parent[j] = cur
                 queue.append((j, depth + 1))
+                if len(depth_map) >= max_visited_segs:
+                    break
 
     target_tol = max(22.0, 0.90 * br)
     best_target: Optional[dict[str, Any]] = None

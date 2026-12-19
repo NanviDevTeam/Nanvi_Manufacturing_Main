@@ -128,6 +128,10 @@ def _binding_value(
             and (
                 not binding.get("dimension_class")
                 or dimension.get("cls") == binding["dimension_class"]
+                or (
+                    binding["dimension_class"] == "linear_dim"
+                    and dimension.get("cls") in {"diameter_dim", "chamfer_dim"}
+                )
             )
             and (
                 not binding.get("view_type")

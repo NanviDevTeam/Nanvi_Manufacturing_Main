@@ -269,7 +269,7 @@ def _project_settings(data: dict[str, Any] | None) -> dict[str, str]:
 
 _INSPECTION_PIPELINE_VERSION = 53
 _ROWS_SCHEMA_VERSION = 3
-_INSPECTION_BUILDER_VERSION = 21
+_INSPECTION_BUILDER_VERSION = 22
 
 
 def _ensure_project_inspection(db: Session, pid: str, *, force: bool = False, sess: dict | None = None) -> tuple[DrawingProject, dict[str, Any]]:

@@ -676,4 +676,105 @@ def test_trailing_no_quantity_and_embedded_paragraph_callouts():
     assert d_fit["tol_minus"] == pytest.approx(0.0)
 
 
+def test_international_and_proe_engineering_patterns():
+    # Pro/E '#' (+/-) and '$' (deg) normalization + '@N PLACES' must not become ØN
+    d_ang = parse_dimension("40$#1$")
+    assert d_ang is not None
+    assert d_ang["type"] == "angle"
+    assert d_ang["nominal"] == pytest.approx(40.0)
+    assert d_ang["tol_plus"] == pytest.approx(1.0)
+
+    assert parse_dimension("@6 PLACES") is None
+    d_places = parse_dimension("R0.5 @6 PLACES")
+    assert d_places is not None
+    assert d_places["type"] == "radius"
+    assert d_places["nominal"] == pytest.approx(0.5)
+    assert d_places["qty"] == 6
+
+    # International / prose chamfers & OCR degree fixes
+    d_fr_ch = parse_dimension("10 à 45°")
+    assert d_fr_ch is not None
+    assert d_fr_ch["type"] == "chamfer"
+    assert d_fr_ch["nominal"] == pytest.approx(10.0)
+
+    d_prose_ch = parse_dimension("Chamfer 5 at 45 deg.")
+    assert d_prose_ch is not None
+    assert d_prose_ch["type"] == "chamfer"
+    assert d_prose_ch["nominal"] == pytest.approx(5.0)
+
+    d_ocr_ch = parse_dimension("5x450")
+    assert d_ocr_ch is not None
+    assert d_ocr_ch["type"] == "chamfer"
+    assert d_ocr_ch["nominal"] == pytest.approx(5.0)
+
+    d_prime_ang = parse_dimension("8X 45'")
+    assert d_prime_ang is not None
+    assert d_prime_ang["type"] == "angle"
+    assert d_prime_ang["qty"] == 8
+    assert d_prime_ang["nominal"] == pytest.approx(45.0)
+
+    # Prose holes / PCD / compound / OCR diameter symbols
+    d_pcd = parse_dimension("4 holes equally spaced on Ø40")
+    assert d_pcd is not None
+    assert d_pcd["type"] == "diameter"
+    assert d_pcd["qty"] == 4
+    assert d_pcd["nominal"] == pytest.approx(40.0)
+
+    d_thr = parse_dimension("3 holes M8 depth 25")
+    assert d_thr is not None
+    assert d_thr["qty"] == 3
+    assert d_thr["nominal"] == pytest.approx(8.0)
+
+    for raw_dia, expected in [("@ 70", 70.0), ("D86", 86.0), ("①4", 4.0), ("Ø50 Hole", 50.0), ("12Hole-Ø20", 20.0)]:
+        d = parse_dimension(raw_dia)
+        assert d is not None, raw_dia
+        assert d["type"] == "diameter", raw_dia
+        assert d["nominal"] == pytest.approx(expected), raw_dia
+
+    d_r_trail = parse_dimension("R1,50X10")
+    assert d_r_trail is not None
+    assert d_r_trail["type"] == "radius"
+    assert d_r_trail["qty"] == 10
+    assert d_r_trail["nominal"] == pytest.approx(1.5)
+
+    # Non-dimension noise must be rejected cleanly
+    assert parse_dimension("12345 mm^3") is None
+    assert parse_dimension("1 de 1") is None
+    assert parse_dimension("3x40(40) 111") is None
+
+    # GD&T MMC normalization & bogus zero-tolerance rejection
+    g_mmc = parse_gdt_frame("⌖ 0 0.1 M B M")
+    assert g_mmc is not None
+    assert g_mmc["value"] == pytest.approx(0.1)
+    assert g_mmc["diameter_zone"] is True
+    assert g_mmc["material_condition"] == "MMC"
+    assert g_mmc["datums"] == ["B"]
+
+    assert parse_gdt_frame("// 00") is None
+    assert parse_gdt_frame("5.1B") is None
+
+
+def test_merge_asme_stacked_limit_dimensions():
+    from inspection.ingest import merge_nearby_tokens
+
+    # High-over-low ASME limit stack ("44.60" directly above "44.45") merges to range
+    toks = [
+        {"text": "44.60", "bbox": [100, 100, 60, 22], "conf": 0.99},
+        {"text": "44.45", "bbox": [100, 126, 60, 22], "conf": 0.99},
+    ]
+    merged = merge_nearby_tokens(toks)
+    texts = [m["text"] for m in merged]
+    assert any("44.45-44.60" in t for t in texts), texts
+
+    # Ordinate column (3+ vertically stacked decreasing/increasing values) must NOT merge
+    ord_toks = [
+        {"text": "6.10", "bbox": [200, 100, 55, 20], "conf": 0.99},
+        {"text": "5.75", "bbox": [200, 124, 55, 20], "conf": 0.99},
+        {"text": "5.40", "bbox": [200, 148, 55, 20], "conf": 0.99},
+    ]
+    merged_ord = merge_nearby_tokens(ord_toks)
+    assert len(merged_ord) == 3
+
+
+
 

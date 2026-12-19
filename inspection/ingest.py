@@ -1035,7 +1035,12 @@ def _ocr_gray_image(
                 and int(orig_t.get("tiled_2x_calls", 0)) == 0
                 and int(orig_t.get("rot_calls", 0)) == 0
             )
-            if isinstance(c_toks, list) and isinstance(c_eng, str) and not is_poisoned_empty:
+            is_degraded_fallback = (
+                c_eng == "tesseract"
+                and engines
+                and engines[0] != "tesseract"
+            )
+            if isinstance(c_toks, list) and isinstance(c_eng, str) and not is_poisoned_empty and not is_degraded_fallback:
                 orig_t["cache_hit"] = True
                 orig_t["cached_wall_s"] = round(time.perf_counter() - t_total_0, 4)
                 _LAST_OCR_TIMINGS = orig_t
@@ -1334,7 +1339,8 @@ def _ocr_gray_image(
     }
     _LAST_OCR_TIMINGS = dict(timings)
 
-    if use_cache:
+    should_write_cache = use_cache and not (used_engine == "tesseract" and engines and engines[0] != "tesseract")
+    if should_write_cache:
         try:
             _OCR_CACHE_DIR.mkdir(parents=True, exist_ok=True)
             payload = {
@@ -1653,6 +1659,79 @@ def merge_nearby_tokens(
                 "confidence": round(min(top["confidence"], bot["confidence"]), 4),
                 "source": top["source"],
                 "page": top["page"],
+            })
+            used.append(False)
+
+    # Step 1c: Merge ASME stacked high-over-low limit dimensions (e.g. "44.60" directly above "44.45",
+    # "36.0" above "35.5", "100" above "99", "6.6" above "6.1") into a single range callout ("44.45-44.60").
+    # Guard strictly against ordinate ladders (which increase downward and form 3+ item vertical columns).
+    _PLAIN_LIMIT_NUM_RE = re.compile(r"^(?:[Øø⌀∅Φφ]\s*)?(\d+(?:[.,]\d+)?)$")
+    _lim_cands: list[tuple[int, float, bool, list[int]]] = []
+    for idx_l, it_l in enumerate(items):
+        if used[idx_l] or it_l.get("_is_tol_stack"):
+            continue
+        m_ln = _PLAIN_LIMIT_NUM_RE.fullmatch(it_l["text"].strip())
+        if not m_ln:
+            continue
+        try:
+            lv = float(m_ln.group(1).replace(",", "."))
+        except ValueError:
+            continue
+        if lv > 0.0:
+            has_dia_l = bool(re.match(r"^[Øø⌀∅Φφ]", it_l["text"].strip()))
+            _lim_cands.append((idx_l, lv, has_dia_l, it_l["bbox"]))
+
+    # Identify tokens belonging to >= 3-element vertical numeric columns (ordinate stacks) so we never merge them
+    _in_ordinate_col: set[int] = set()
+    for i_a, _, _, ba in _lim_cands:
+        acx = ba[0] + ba[2] / 2.0
+        col_peers = [
+            i_b for i_b, _, _, bb in _lim_cands
+            if abs((bb[0] + bb[2] / 2.0) - acx) <= max(22.0, 0.75 * max(ba[2], bb[2]))
+            and abs(bb[1] - ba[1]) <= max(260.0, 10.0 * max(ba[3], bb[3]))
+        ]
+        if len(col_peers) >= 3:
+            _in_ordinate_col.update(col_peers)
+
+    for i_u, v_u, dia_u, bu in _lim_cands:
+        if used[i_u] or i_u in _in_ordinate_col:
+            continue
+        uh = max(bu[3], 8)
+        ucx = bu[0] + bu[2] / 2.0
+        best_l = None
+        best_dy = 1e9
+        for i_l, v_l, dia_l, bl in _lim_cands:
+            if i_l == i_u or used[i_l] or i_l in _in_ordinate_col or dia_l:
+                continue
+            if not (v_u > v_l > 0.0):
+                continue
+            rel_diff = (v_u - v_l) / v_u
+            if not (0.0 < rel_diff <= 0.12):
+                continue
+            lh = max(bl[3], 8)
+            if not (0.72 <= (uh / float(lh)) <= 1.38):
+                continue
+            dy = bl[1] - (bu[1] + bu[3])
+            if not (-4 <= dy <= max(14, int(0.55 * max(uh, lh)))):
+                continue
+            lcx = bl[0] + bl[2] / 2.0
+            if _horiz_overlap(bu, bl) >= 0.40 or abs(ucx - lcx) <= 0.55 * max(bu[2], bl[2]):
+                if dy < best_dy:
+                    best_dy = dy
+                    best_l = (i_l, bl)
+        if best_l is not None:
+            i_l, bl = best_l
+            used[i_u] = True
+            used[i_l] = True
+            top_s = items[i_u]["text"].strip().lstrip("Øø⌀∅Φφ ")
+            bot_s = items[i_l]["text"].strip()
+            pfx_d = "Ø" if dia_u else ""
+            items.append({
+                "text": f"{pfx_d}{bot_s}-{top_s}",
+                "bbox": _union_bbox(bu, bl),
+                "confidence": round(min(items[i_u]["confidence"], items[i_l]["confidence"]), 4),
+                "source": items[i_u]["source"],
+                "page": items[i_u]["page"],
             })
             used.append(False)
 

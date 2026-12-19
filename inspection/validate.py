@@ -1974,6 +1974,7 @@ def verify_and_recover_results(
             "balloons": balloons,
             "datum_links": datum_links,
             "notes": notes,
+            "all_items": chars + ref_items + balloons + datum_links + notes,
             "has_existing_balloons": bool(validated_result.get("has_existing_balloons")),
             "existing_balloons_ignored": bool(validated_result.get("existing_balloons_ignored")),
             "missing_balloons": prev_missing,
