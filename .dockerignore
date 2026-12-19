@@ -1,34 +1,96 @@
+# Version control & local environments
 .git
 .gitignore
 .venv
+venv
+ENV
+env
 __pycache__
 *.pyc
 *.pyo
 *.pyd
 .pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov/
+coverage.xml
+
+# Secrets & environment files (NEVER bake into Docker image)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# IDE, OS & logs
 .vscode
 .idea
+.DS_Store
+Thumbs.db
 *.log
+*.tmp
+*.bak
 scratch/
+
+# Local test/scratch outputs
 test_*.pdf
 test_*.png
 test_*.step
+
+# Local runtime data, databases & user uploads (persisted via Render disk at /app/data)
 data/raw/
 data/processed/
 data/processed/ocr_cache/
+data/assets/
+data/quotations/
+data/uploads/
+data/outputs/
+data/store.json
+data/*.db*
+data/*.sqlite*
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Runtime feedback & standalone caches
+feedback/images/*
+feedback/labels/*
+feedback/records/*
+Ballooning_Standalone/data/
+Ballooning_Standalone/feedback/images/*
+Ballooning_Standalone/feedback/labels/*
+Ballooning_Standalone/feedback/records/*
+
+# Training artifacts, ground truth & model weights
 tests/ground_truth/
 training/reports/
 training/gold/
 training/cache/
 training/augmented/
 training/split.json
-models/
 training/runs/
-data/*.db*
-.env
-.env.*
-deployment/
+models/
+weights/
 *.pt
 *.pth
 *.onnx
+*.bin
+*.engine
+*.ckpt
+*.safetensors
 
+# Large local reference corpora, backups & desktop launchers
+CadQuarry-main/
+New folder/
+new_version/
+numbermodel/
+testitwillworkithink/
+storage/
+deployment/
+launchers/
+launcher.py
+run.ps1
+INSTALL_WINDOWS.md

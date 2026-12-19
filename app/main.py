@@ -22,10 +22,26 @@ from inspection.api import router as inspection_router
 
 STATIC = Path(__file__).parent / "static"
 app = FastAPI(title="Nanvi Manufacturing AI - Drawing to 3D CAD & Multi-Agent Intelligence", version="2.0.0")
+
+# Configure CORS safely:
+# - If CORS_ORIGINS is set (comma-separated URLs), allow those origins explicitly.
+# - On Render with CORS_ORIGINS unset, default to strict same-origin ([]).
+# - Locally with CORS_ORIGINS unset, allow localhost dev origins.
+_raw_cors = os.getenv("CORS_ORIGINS", "").strip()
+if _raw_cors:
+    _cors_origins = [o.strip() for o in _raw_cors.split(",") if o.strip()]
+    _cors_allow_creds = "*" not in _cors_origins
+elif os.getenv("RENDER"):
+    _cors_origins = []
+    _cors_allow_creds = False
+else:
+    _cors_origins = ["http://localhost:8000", "http://127.0.0.1:8000"]
+    _cors_allow_creds = True
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_cors_origins,
+    allow_credentials=_cors_allow_creds,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -45,6 +61,17 @@ async def _static_cache_headers(request: Request, call_next):
     return response
 
 
+def _ensure_runtime_dirs() -> None:
+    """Ensure writable data subdirectories exist (critical when Render mounts an empty disk at /app/data)."""
+    from app.db import DATA_DIR
+    for sub in ("uploads", "outputs", "quotations", "feedback"):
+        (DATA_DIR / sub).mkdir(parents=True, exist_ok=True)
+    fb_override = os.getenv("FEEDBACK_DIR", "").strip()
+    if fb_override:
+        Path(fb_override).mkdir(parents=True, exist_ok=True)
+
+
+_ensure_runtime_dirs()
 init_db()
 app.include_router(d3_router)
 app.include_router(metrology_router)

@@ -1,11 +1,14 @@
 services:
   - type: web
     name: nanvi-drawing-to-3d
-    env: docker
+    runtime: docker
     region: oregon
+    # Starter (512 MB) works for light usage; upgrade to standard (2 GB RAM)
+    # if heavy PDF OCR / OpenCASCADE 3D builds hit OOM limits.
     plan: starter
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
+    autoDeploy: true
     disk:
       name: nanvi-data
       mountPath: /app/data
@@ -13,3 +16,86 @@ services:
     envVars:
       - key: PYTHONUNBUFFERED
         value: "1"
+      - key: FEEDBACK_DIR
+        value: /app/data/feedback
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: SEED_DEMO_USERS
+        value: "false"
+      # Set your strong initial CEO/Admin password in Render Dashboard before first deploy
+      - key: ADMIN_INITIAL_PASSWORD
+        sync: false
+      # Optional: comma-separated allowed CORS origins (leave empty for strict same-origin)
+      - key: CORS_ORIGINS
+        sync: false
+      # Public URL of your deployed Render service (used in password reset/welcome emails)
+      - key: APP_BASE_URL
+        sync: false
+
+      # AI / LLM Configuration (enter secrets in Render Dashboard, never commit them)
+      - key: LLM_PROVIDER
+        value: auto
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_VISION_ENABLED
+        value: "true"
+      - key: GEMINI_SHADOW_MODE
+        value: "true"
+      - key: GEMINI_PAID_TIER_CONFIRMED
+        value: "false"
+      - key: GEMINI_REDACT_TITLE_BLOCK_PII
+        value: "true"
+      - key: GEMINI_MODEL_DEFAULT
+        value: gemini-3.5-flash-lite
+      - key: GEMINI_MODEL_ESCALATION
+        value: gemini-3.6-flash
+      - key: GEMINI_MAX_USD_PER_DRAWING
+        value: "0.05"
+      - key: GEMINI_MAX_CALLS_PER_DRAWING
+        value: "20"
+      - key: GEMINI_MAX_CONCURRENCY
+        value: "4"
+      - key: GEMINI_TIMEOUT_SECONDS
+        value: "25.0"
+
+      # Optional Supabase mirroring (local SQLite on /app/data works by default)
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+
+      # Optional SMTP Email Configuration (for provisioning & password reset emails)
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
+        sync: false
+      - key: SMTP_USE_TLS
+        value: "true"
+      - key: SMTP_USE_SSL
+        value: "false"
+
+      # Optional Remote YOLO GPU Inference Service (Hugging Face Docker Space)
+      - key: YOLO_INFERENCE_URL
+        sync: false
+      - key: HF_TOKEN
+        sync: false
+      - key: NANVI_INFERENCE_API_KEY
+        sync: false
+      - key: YOLO_INFERENCE_TIMEOUT
+        value: "30.0"
+
+      # Optional LangSmith Tracing
+      - key: LANGSMITH_TRACING
+        value: "false"
+      - key: LANGSMITH_API_KEY
+        sync: false
+      - key: LANGSMITH_PROJECT
+        value: nanvi-ai-manufacturing

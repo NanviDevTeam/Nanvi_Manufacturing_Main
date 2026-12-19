@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 import uuid
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -49,6 +50,9 @@ _TYPE_TO_CLASS: dict[str, str] = {
 
 
 def default_feedback_dir() -> Path:
+    env_dir = os.getenv("FEEDBACK_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
     return Path(__file__).resolve().parent.parent / "feedback"
 
 

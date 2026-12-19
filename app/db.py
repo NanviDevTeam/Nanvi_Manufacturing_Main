@@ -294,7 +294,10 @@ class User(Base):
 
 
 def seed_default_users():
+    import os
     from app.security import hash_password, ROLE_PERMISSIONS
+    seed_demos = os.getenv("SEED_DEMO_USERS", "true").strip().lower() not in ("0", "false", "no", "off")
+    initial_admin_pw = os.getenv("ADMIN_INITIAL_PASSWORD", "").strip() or "ceo@123"
     with SessionLocal() as s:
         try:
             # 1. Provision initial CEO / Admin administrator account securely
@@ -308,7 +311,7 @@ def seed_default_users():
                     full_name="Chief Executive Officer",
                     role="Admin",
                     company="Nanvi Manufacturing AI",
-                    password_hash=hash_password("ceo@123"),
+                    password_hash=hash_password(initial_admin_pw),
                     preferred_unit="mm",
                     avatar_color="#0c6980",
                     must_change_password=True,
@@ -320,6 +323,10 @@ def seed_default_users():
             elif (ceo_user.role or "").strip().lower() == "ceo":
                 ceo_user.role = "Admin"
                 ceo_user.permissions = ",".join(ROLE_PERMISSIONS.get("Admin", []))
+
+            if not seed_demos:
+                s.commit()
+                return
 
             # 2. Seeded Tier 1-4 accounts (preserving existing logins muthu / inspector / client)
             defaults = [

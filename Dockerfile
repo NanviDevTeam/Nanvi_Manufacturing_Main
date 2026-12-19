@@ -15,16 +15,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     VECLIB_MAXIMUM_THREADS=1 \
     NUMEXPR_NUM_THREADS=1
 
-# Install system dependencies for OpenCV, Tesseract OCR, and OpenCASCADE/CadQuery
+# Install system dependencies for OpenCV, Tesseract OCR, and OpenCASCADE/CadQuery/VTK
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \
     tesseract-ocr-eng \
     libgl1 \
     libglib2.0-0 \
     libglu1-mesa \
+    libsm6 \
+    libice6 \
     libx11-6 \
     libxext6 \
     libxrender1 \
+    libxcursor1 \
+    libxft2 \
+    libfontconfig1 \
+    libgomp1 \
     build-essential \
     curl \
     && rm -rf /var/lib/apt/lists/*
@@ -41,12 +47,16 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy project source code
 COPY . .
 
-# Ensure data and output directories exist
-RUN mkdir -p /app/data /app/data/outputs /app/data/uploads
+# Ensure data and output directories exist (also recreated at runtime when a disk is mounted)
+RUN mkdir -p /app/data /app/data/outputs /app/data/uploads /app/data/quotations /app/data/feedback
 
 # Render passes dynamic PORT env var (e.g. 10000)
 ENV PORT=8000
 EXPOSE 8000
 
+HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
+    CMD sh -c 'curl -fsS http://127.0.0.1:${PORT:-8000}/api/health || exit 1'
+
 # Start server using shell form so ${PORT:-8000} expands correctly
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --limit-concurrency 16"]
+# --proxy-headers trusts Render's TLS reverse proxy headers
+CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --workers 1 --limit-concurrency 16 --proxy-headers --forwarded-allow-ips='*'"]

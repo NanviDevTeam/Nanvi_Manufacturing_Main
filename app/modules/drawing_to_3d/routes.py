@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import secrets
 import shutil
@@ -260,11 +261,16 @@ def require_audit_log_role(sess: dict = Depends(require_authenticated_session)) 
 
 def _set_session_cookie(response: Response | None, session_token: str, max_age: int = 86400) -> None:
     if response is not None:
+        cookie_secure = (
+            os.getenv("COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes", "on")
+            or bool(os.getenv("RENDER"))
+        )
         response.set_cookie(
             key="nanvi_session",
             value=session_token,
             httponly=True,
             samesite="lax",
+            secure=cookie_secure,
             max_age=max_age,
             path="/",
         )
