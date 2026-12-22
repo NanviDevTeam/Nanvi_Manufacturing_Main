@@ -559,11 +559,13 @@ def _detect_pill_and_fcf_contours(
     min_pill_h = max(12.0, min_dim * 0.0055)
     max_pill_h = min(96.0, max(64.0, min_dim * 0.036))
     min_fcf_w = max(48.0, min_dim * 0.024)
-    min_fcf_h = max(16.0, min_dim * 0.009)
+    # A0/large vector drawings render GD&T FCF frames at ~20-22px when scaled to ~2550px height
+    min_fcf_h = max(14.0, min_dim * 0.0065)
     max_fcf_h = max(95.0, min_dim * 0.055)
 
     pills: list[dict[str, Any]] = []
     fcf_raw: list[list[int]] = []
+    fcf_cells: list[tuple[int, int, int, int]] = []
 
     for c in list(cnts_fcf_grid):
         x, y, bw, bh = cv2.boundingRect(c)
@@ -651,6 +653,18 @@ def _detect_pill_and_fcf_contours(
             continue
         approx = cv2.approxPolyDP(c, 0.03 * max(1.0, peri), True)
 
+        # Collect crisp 4-corner rectangular inner FCF cells so leader-touched, stacked, or datum-attached
+        # GD&T frames whose outer border is broken still reconstruct cleanly (e.g. '↗|0.25|A', '○|0.010').
+        if (
+            min_fcf_h <= bh <= max_fcf_h
+            and max(14.0, 0.55 * min_fcf_h) <= bw <= max(200.0, 5.5 * bh)
+            and 0.55 <= aspect <= 5.5
+            and extent >= 0.86
+            and len(approx) == 4
+            and not any(_bbox_contains_center(ex, [x, y, bw, bh]) for ex in excluded_for_shapes)
+        ):
+            fcf_cells.append((int(x), int(y), int(bw), int(bh)))
+
         # Wide partitioned GD&T Feature Control Frame rectangle candidate (check BEFORE pills so 3:1 rects aren't swallowed!)
         is_fcf_cand = False
         if (
@@ -709,6 +723,76 @@ def _detect_pill_and_fcf_contours(
                     "style": pill_style,
                 })
                 continue
+
+    # Reconstruct GD&T FCF frames by merging horizontally adjacent crisp rectangular inner cells
+    if len(fcf_cells) >= 2:
+        dedup_cells: list[tuple[int, int, int, int]] = []
+        for cell in sorted(fcf_cells, key=lambda b: (b[1], b[0], -(b[2] * b[3]))):
+            if any(_bbox_iou_xywh(cell, prev) > 0.65 for prev in dedup_cells):
+                continue
+            dedup_cells.append(cell)
+        used_cell: set[int] = set()
+        dedup_cells.sort(key=lambda b: (b[0], b[1]))
+        for ci, c0 in enumerate(dedup_cells):
+            if ci in used_cell:
+                continue
+            chain = [c0]
+            used_cell.add(ci)
+            cy0, ch0 = c0[1], c0[3]
+            cx_end = c0[0] + c0[2]
+            while True:
+                best_j: Optional[int] = None
+                best_gap = 6
+                for cj, c_next in enumerate(dedup_cells):
+                    if cj in used_cell:
+                        continue
+                    gap_c = c_next[0] - cx_end
+                    if -4 <= gap_c <= 5 and abs(c_next[1] - cy0) <= 4 and abs(c_next[3] - ch0) <= 4:
+                        if gap_c < best_gap:
+                            best_gap = gap_c
+                            best_j = cj
+                if best_j is None:
+                    break
+                cn = dedup_cells[best_j]
+                chain.append(cn)
+                used_cell.add(best_j)
+                cx_end = max(cx_end, cn[0] + cn[2])
+            if len(chain) >= 2:
+                fx0 = min(cb[0] for cb in chain)
+                fy0 = min(cb[1] for cb in chain)
+                fx1 = max(cb[0] + cb[2] for cb in chain)
+                fy1 = max(cb[1] + cb[3] for cb in chain)
+                fw, fh = fx1 - fx0, fy1 - fy0
+                # Extend rightward by one trailing datum cell if its box shares top/bottom rails (e.g. '↗|0.25|A')
+                ext_max = min(w, fx1 + max(int(round(1.35 * fh)), 26))
+                if ext_max > fx1 + 8:
+                    top_r = gray[max(0, fy0) : min(h, fy0 + 4), fx1 : ext_max]
+                    bot_r = gray[max(0, fy1 - 4) : min(h, fy1), fx1 : ext_max]
+                    if top_r.size > 0 and bot_r.size > 0:
+                        both_rail = (np.min(top_r, axis=0) < 220) & (np.min(bot_r, axis=0) < 220)
+                        rail_len = 0
+                        for val_br in both_rail:
+                            if val_br:
+                                rail_len += 1
+                            else:
+                                break
+                        if rail_len >= max(12, int(round(0.55 * fh))):
+                            fx1_ext = fx1 + rail_len
+                            v_end = gray[fy0 : fy1, max(0, fx1_ext - 3) : min(w, fx1_ext + 2)]
+                            if v_end.size > 0 and float(np.mean(np.min(v_end, axis=1) < 220)) >= 0.72:
+                                fx1 = fx1_ext
+                                fw = fx1 - fx0
+                cand_f = [int(fx0), int(fy0), int(fw), int(fh)]
+                if (
+                    fw >= min_fcf_w
+                    and 1.85 <= (fw / float(max(1, fh))) <= 14.0
+                    and not any(_bbox_contains_center(ex, cand_f) for ex in excluded_for_shapes)
+                    and not any(_bbox_iou_xywh(cand_f, fr) > 0.55 for fr in fcf_raw)
+                ):
+                    # Verify cells actually contain text/symbol ink (reject empty table rows)
+                    in_f = gray[max(0, fy0 + 3) : min(h, fy1 - 3), max(0, fx0 + 3) : min(w, fx1 - 3)]
+                    if in_f.size > 0 and 0.03 <= float(np.mean(in_f < 190)) <= 0.45:
+                        fcf_raw.append(cand_f)
 
     # Deduplicate overlapping outer/inner pill contours (prefer larger outer capsule) and reject ruled table cells
     max_pill_w = max(260.0, 0.068 * max(h, w))
@@ -810,6 +894,115 @@ def _detect_pill_and_fcf_contours(
             continue
         uniq_pills.append(p)
 
+    # Recover vertically stacked touching pill balloons (e.g. note lists 30/31/32/33 sharing a 1px seam rail)
+    if len(uniq_pills) >= 2:
+        col_groups: list[list[dict[str, Any]]] = []
+        for p in sorted(uniq_pills, key=lambda x: (x["cx"], x["cy"])):
+            pw_p, ph_p = p["bbox"][2], p["bbox"][3]
+            placed = False
+            for grp in col_groups:
+                ref = grp[0]
+                if (
+                    abs(p["cx"] - ref["cx"]) <= max(6.0, 0.14 * max(pw_p, ref["bbox"][2]))
+                    and abs(pw_p - ref["bbox"][2]) <= max(6.0, 0.15 * ref["bbox"][2])
+                    and abs(ph_p - ref["bbox"][3]) <= max(5.0, 0.25 * ref["bbox"][3])
+                ):
+                    grp.append(p)
+                    placed = True
+                    break
+            if not placed:
+                col_groups.append([p])
+
+        added_stacked: list[dict[str, Any]] = []
+        for grp in col_groups:
+            if len(grp) < 2:
+                continue
+            grp.sort(key=lambda x: x["bbox"][1])
+            med_x = int(round(float(np.median([g["bbox"][0] for g in grp]))))
+            med_w = int(round(float(np.median([g["bbox"][2] for g in grp]))))
+            med_h = float(np.median([g["bbox"][3] for g in grp]))
+            if med_h < min_pill_h or med_w < 20:
+                continue
+            for gi in range(len(grp) - 1):
+                cur_g = grp[gi]["bbox"]
+                nxt_g = grp[gi + 1]["bbox"]
+                span_y = float(nxt_g[1] - cur_g[1])
+                gap_y = float(nxt_g[1] - (cur_g[1] + cur_g[3]))
+                if gap_y < 0.72 * med_h or span_y > 7.5 * med_h:
+                    continue
+                k_steps = int(round(span_y / med_h))
+                if k_steps < 2:
+                    continue
+                step_h = span_y / float(k_steps)
+                if not (0.76 * med_h <= step_h <= 1.24 * med_h):
+                    continue
+                for sk in range(1, k_steps):
+                    sy_est = int(round(cur_g[1] + sk * step_h))
+                    sh_est = max(int(round(med_h)), int(round(step_h)))
+                    if sy_est < 0 or sy_est + sh_est >= h:
+                        continue
+                    mx0 = med_x + int(0.24 * med_w)
+                    mx1 = med_x + int(0.76 * med_w)
+                    # Snap top/bottom rails within +-2px to the darkest horizontal seam line
+                    sy_top = sy_est
+                    best_t_score = -1.0
+                    for dy_s in range(-2, 3):
+                        ry_s = sy_est + dy_s
+                        if 0 <= ry_s < h:
+                            sc_r = float(np.mean(gray[ry_s, mx0:mx1] < 220))
+                            if sc_r > best_t_score:
+                                best_t_score = sc_r
+                                sy_top = ry_s
+                    sy_bot = min(h - 1, sy_top + sh_est)
+                    best_b_score = -1.0
+                    for dy_s in range(-2, 3):
+                        ry_s = sy_top + sh_est + dy_s
+                        if sy_top + int(min_pill_h) <= ry_s < h:
+                            sc_r = float(np.mean(gray[ry_s, mx0:mx1] < 220))
+                            if sc_r > best_b_score:
+                                best_b_score = sc_r
+                                sy_bot = ry_s
+                    cand_h = sy_bot - sy_top + 1
+                    if cand_h < min_pill_h or cand_h > max_pill_h:
+                        continue
+                    cand_b = [med_x, sy_top, med_w, cand_h]
+                    if any(_bbox_contains_center(ex, cand_b) for ex in excluded_for_pills):
+                        continue
+                    if any(_bbox_iou_xywh(cand_b, u["bbox"]) > 0.30 for u in uniq_pills + added_stacked):
+                        continue
+                    if best_t_score < 0.72 or best_b_score < 0.72:
+                        continue
+                    # Determine style and verify interior digit ink exists
+                    l_in = gray[sy_top + int(0.2 * cand_h) : sy_top + int(0.8 * cand_h), med_x + 2 : med_x + max(4, int(0.16 * med_w))]
+                    r_in = gray[sy_top + int(0.2 * cand_h) : sy_top + int(0.8 * cand_h), med_x + int(0.84 * med_w) : med_x + med_w - 2]
+                    m_in = gray[sy_top + int(0.22 * cand_h) : sy_top + int(0.78 * cand_h), med_x + int(0.28 * med_w) : med_x + int(0.72 * med_w)]
+                    if m_in.size == 0 or float(np.mean(m_in < 190)) < 0.04:
+                        continue
+                    st_c = "hollow"
+                    if float(np.mean(m_in)) < 130.0:
+                        st_c = "filled"
+                    elif l_in.size > 0 and r_in.size > 0 and float(np.mean(l_in < 150)) >= 0.45 and float(np.mean(r_in < 150)) >= 0.45:
+                        st_c = "filled_endcaps"
+                    # Require white clearance margin inside top/bottom rails for hollow/endcap pills
+                    if st_c != "filled":
+                        gap_h = max(2, min(4, int(round(0.18 * cand_h))))
+                        tg = gray[min(h, sy_top + 2) : min(h, sy_top + 2 + gap_h), mx0:mx1]
+                        bg = gray[max(0, sy_bot - 1 - gap_h) : max(0, sy_bot - 1), mx0:mx1]
+                        if tg.size == 0 or bg.size == 0:
+                            continue
+                        if float(np.mean(tg < 175)) > 0.36 or float(np.mean(bg < 175)) > 0.36:
+                            continue
+                    added_stacked.append({
+                        "cx": float(med_x + med_w / 2.0),
+                        "cy": float(sy_top + cand_h / 2.0),
+                        "rx": float(med_w / 2.0),
+                        "ry": float(cand_h / 2.0),
+                        "r": float(max(med_w, cand_h) / 2.0),
+                        "bbox": cand_b,
+                        "style": st_c,
+                    })
+        uniq_pills.extend(added_stacked)
+
     def _is_pill_or_obround_contour(bx: int, by: int, bw: int, bh: int) -> bool:
         """Return True if candidate box is a filled, filled_endcaps, or obround pill capsule rather than a sharp FCF."""
         fb_cand = [bx, by, bw, bh]
@@ -855,6 +1048,46 @@ def _detect_pill_and_fcf_contours(
                 if l_out.size > 0 and r_out.size > 0 and float(np.mean(l_out < 155)) >= 0.38 and float(np.mean(r_out < 155)) >= 0.38:
                     return True
         return False
+
+    # Split stacked multi-tier FCF boxes (e.g. '↗|0.20|A|B' stacked directly on '⌒|0.10|A')
+    # along any solid interior horizontal divider line before deduplication.
+    split_fcf_raw: list[list[int]] = []
+    for bx_s, by_s, bw_s, bh_s in fcf_raw:
+        if bh_s >= max(36, int(round(2.1 * min_fcf_h))):
+            y_lo = int(round(0.28 * bh_s))
+            y_hi = int(round(0.72 * bh_s))
+            mid_band = gray[max(0, by_s + y_lo) : min(h, by_s + y_hi), max(0, bx_s + 2) : min(w, bx_s + bw_s - 2)]
+            if mid_band.size > 0 and mid_band.shape[1] >= 20:
+                row_ink_m = np.mean(mid_band < 215, axis=1)
+                best_ri = int(np.argmax(row_ink_m))
+                if float(row_ink_m[best_ri]) >= 0.78:
+                    ys_split = by_s + y_lo + best_ri
+                    top_h = ys_split - by_s
+                    bot_h = (by_s + bh_s) - ys_split
+                    if top_h >= min_fcf_h and bot_h >= min_fcf_h:
+                        # Also expand a stacked tier slightly rightward if its outer datum rail extends past the shared box
+                        for ty_s, th_s in ((by_s, top_h + 1), (ys_split, bot_h)):
+                            tx1_s = bx_s + bw_s
+                            ext_m = min(w, tx1_s + max(int(round(1.6 * th_s)), 36))
+                            if ext_m > tx1_s + 8:
+                                tr_m = gray[max(0, ty_s) : min(h, ty_s + 4), tx1_s : ext_m]
+                                br_m = gray[max(0, ty_s + th_s - 4) : min(h, ty_s + th_s), tx1_s : ext_m]
+                                if tr_m.size > 0 and br_m.size > 0:
+                                    both_m = (np.min(tr_m, axis=0) < 220) & (np.min(br_m, axis=0) < 220)
+                                    rl = 0
+                                    for v_bm in both_m:
+                                        if v_bm:
+                                            rl += 1
+                                        else:
+                                            break
+                                    if rl >= max(12, int(round(0.55 * th_s))):
+                                        v_m = gray[ty_s : ty_s + th_s, max(0, tx1_s + rl - 3) : min(w, tx1_s + rl + 2)]
+                                        if v_m.size > 0 and float(np.mean(np.min(v_m, axis=1) < 220)) >= 0.70:
+                                            tx1_s += rl
+                            split_fcf_raw.append([int(bx_s), int(ty_s), int(tx1_s - bx_s), int(th_s)])
+                        continue
+        split_fcf_raw.append([bx_s, by_s, bw_s, bh_s])
+    fcf_raw = split_fcf_raw
 
     # Validate internal vertical compartment dividers inside candidate FCF boxes
     fcf_raw.sort(key=lambda b: -(b[2] * b[3]))
@@ -1652,19 +1885,79 @@ def _merge_gdt_and_prefix_callouts(
                     best_target = cand
         if best_target is not None:
             bx, by, bw, bh = best_target["bbox"]
-            x1 = min(qx, bx)
-            y1 = min(qy, by)
-            x2 = max(qx + qw, bx + bw)
-            y2 = max(qy + qh, by + bh)
-            candidates.append(
-                {
-                    "text": f"{qtxt} {str(best_target.get('text', '')).strip()}",
-                    "bbox": [x1, y1, x2 - x1, y2 - y1],
-                    "confidence": min(float(qtok.get("confidence", 0.8)), float(best_target.get("confidence", 0.8))),
-                    "source": qtok.get("source", "ocr"),
-                    "_priority_gdt": True,
-                }
-            )
+            b_txt = str(best_target.get("text", "")).strip()
+            # Check if best_target is one half of a vertically stacked limit pair next to the qty prefix
+            # (e.g. "2X" centered beside "Ø72.49" / "71.75", "10X" beside "Ø74.37" / "73.63", "2X" beside "25.0°" / "15.0°")
+            _lim_num_re = re.compile(r"^([Øø⌀R])?\s*(\d+(?:[.,]\d+)?)\s*(°)?$", re.I)
+            m_b = _lim_num_re.fullmatch(b_txt)
+            partner_tok = None
+            m_p = None
+            if m_b:
+                vb = float(m_b.group(2).replace(",", "."))
+                b_deg = bool(m_b.group(3))
+                best_p_dy = float("inf")
+                for p_cand in sorted_all:
+                    if p_cand is qtok:
+                        continue
+                    ptxt = str(p_cand.get("text", "")).strip()
+                    mp_c = _lim_num_re.fullmatch(ptxt)
+                    if not mp_c:
+                        continue
+                    vp = float(mp_c.group(2).replace(",", "."))
+                    if vb <= 0 or vp <= 0 or abs(vp - vb) <= 1e-6:
+                        continue
+                    p_is_rad = (m_b.group(1) or "").upper() == "R" or (mp_c.group(1) or "").upper() == "R"
+                    max_rel = 0.72 if p_is_rad else (0.55 if vb <= 2.0 and vp <= 2.0 else 0.42 if (b_deg or mp_c.group(3)) else 0.15)
+                    if abs(vp - vb) > max_rel * max(vp, vb):
+                        continue
+                    px_c, py_c, pw_c, ph_c = p_cand["bbox"]
+                    if px_c < qright - 4:
+                        continue
+                    ov_x = min(bx + bw, px_c + pw_c) - max(bx, px_c)
+                    if ov_x < 0.45 * min(bw, pw_c):
+                        continue
+                    dy_bp = abs(py_c - by)
+                    if 0.25 * min(bh, ph_c) <= dy_bp <= 1.35 * max(bh, ph_c) and dy_bp < best_p_dy:
+                        best_p_dy = dy_bp
+                        partner_tok = p_cand
+                        m_p = mp_c
+            if partner_tok is not None and m_b is not None and m_p is not None:
+                px_c, py_c, pw_c, ph_c = partner_tok["bbox"]
+                vb = float(m_b.group(2).replace(",", "."))
+                vp = float(m_p.group(2).replace(",", "."))
+                lo, hi = (vb, vp) if vb < vp else (vp, vb)
+                s1 = (m_b.group(1) or "").upper()
+                s2 = (m_p.group(1) or "").upper()
+                sym_l = "R" if ("R" in (s1, s2)) else ("Ø" if any(s in ("Ø", "ø", "⌀") for s in (s1, s2)) else "")
+                deg_l = "°" if (m_b.group(3) or m_p.group(3)) else ""
+                merged_txt = f"{qtxt.upper()} {sym_l}{lo:g}-{hi:g}{deg_l}"
+                x1 = min(qx, bx, px_c)
+                y1 = min(qy, by, py_c)
+                x2 = max(qx + qw, bx + bw, px_c + pw_c)
+                y2 = max(qy + qh, by + bh, py_c + ph_c)
+                candidates.append(
+                    {
+                        "text": merged_txt,
+                        "bbox": [x1, y1, x2 - x1, y2 - y1],
+                        "confidence": min(float(qtok.get("confidence", 0.8)), float(best_target.get("confidence", 0.8)), float(partner_tok.get("confidence", 0.8))),
+                        "source": qtok.get("source", "ocr"),
+                        "_priority_gdt": True,
+                    }
+                )
+            else:
+                x1 = min(qx, bx)
+                y1 = min(qy, by)
+                x2 = max(qx + qw, bx + bw)
+                y2 = max(qy + qh, by + bh)
+                candidates.append(
+                    {
+                        "text": f"{qtxt} {b_txt}",
+                        "bbox": [x1, y1, x2 - x1, y2 - y1],
+                        "confidence": min(float(qtok.get("confidence", 0.8)), float(best_target.get("confidence", 0.8))),
+                        "source": qtok.get("source", "ocr"),
+                        "_priority_gdt": True,
+                    }
+                )
 
     # Merge hole dimension callout + adjacent/stacked explicit depth token (e.g. "2x Ø10 ±0.1" + "↓15" / "15 DEEP")
     # Sort priority GD&T/prefixed clusters first, then inspect hole+depth pairing over enriched list
@@ -1787,10 +2080,87 @@ def _merge_gdt_and_prefix_callouts(
                 }
             )
 
-    # Sort priority GD&T/prefixed clusters first, then longer callouts first
+    # Merge diagonally or horizontally split R0./C0. prefix tokens (OCR splits rotated callouts at the decimal dot,
+    # e.g. "RO" + "3" -> "R0.3", "RO" + "2MAX" -> "R0.2MAX", "CO." + "5" -> "C0.5")
+    _rc_prefix_re = re.compile(r"^([RC])[O0o][.,]?$", re.I)
+    _rc_tail_re = re.compile(r"^\.?(\d+(?:[.,]\d+)?)\s*(MAX|MIN|TYP)?$", re.I)
+    consumed_rc_ids: set[int] = set()
+    merged_rc_cands: list[dict[str, Any]] = []
+    for p_tok in sorted_all:
+        p_txt = str(p_tok.get("text") or "").strip()
+        m_pre = _rc_prefix_re.match(p_txt)
+        if not m_pre:
+            continue
+        px, py, pw, ph = [int(v) for v in p_tok["bbox"][:4]]
+        p_right = px + pw
+        p_cy = py + ph / 2.0
+        best_tail: Optional[dict[str, Any]] = None
+        best_tail_dist = float("inf")
+        best_tail_m: Optional[re.Match[str]] = None
+        for t_tok in sorted_all:
+            if t_tok is p_tok or id(t_tok) in consumed_rc_ids:
+                continue
+            t_txt = str(t_tok.get("text") or "").strip()
+            m_tail = _rc_tail_re.match(t_txt)
+            if not m_tail:
+                continue
+            # Avoid bogus merges with unrelated bare multi-digit numbers far from the prefix
+            if len(m_tail.group(1).replace(".", "").replace(",", "")) > 3 and not m_tail.group(2):
+                continue
+            tx, ty, tw, th = [int(v) for v in t_tok["bbox"][:4]]
+            t_cy = ty + th / 2.0
+            if tx <= px - 2:
+                continue
+            h_gap = tx - p_right
+            v_gap = max(ty - (py + ph), py - (ty + th))
+            if h_gap > max(20.0, 0.9 * max(pw, ph)) or h_gap < -max(24.0, 0.8 * pw):
+                continue
+            if v_gap > max(18.0, 0.9 * max(ph, th)):
+                continue
+            if abs(t_cy - p_cy) > max(42.0, 1.8 * max(ph, th)):
+                continue
+            dist_pt = math.hypot((tx + tw / 2.0) - (px + pw / 2.0), t_cy - p_cy)
+            if dist_pt < best_tail_dist:
+                best_tail_dist = dist_pt
+                best_tail = t_tok
+                best_tail_m = m_tail
+        if best_tail is not None and best_tail_m is not None:
+            tx, ty, tw, th = [int(v) for v in best_tail["bbox"][:4]]
+            ux0 = min(px, tx)
+            uy0 = min(py, ty)
+            ux1 = max(px + pw, tx + tw)
+            uy1 = max(py + ph, ty + th)
+            prefix_ch = m_pre.group(1).upper()
+            num_part = best_tail_m.group(1).replace(",", ".")
+            suffix_part = f"{best_tail_m.group(2).upper()}" if best_tail_m.group(2) else ""
+            # Restore dropped decimal point in "R0" + "3" -> "R0.3" or "R0" + "2MAX" -> "R0.2MAX"
+            merged_txt = f"{prefix_ch}0.{num_part}{suffix_part}"
+            merged_rc_cands.append(
+                {
+                    "text": merged_txt,
+                    "bbox": [ux0, uy0, max(4, ux1 - ux0), max(4, uy1 - uy0)],
+                    "confidence": min(float(p_tok.get("confidence", 0.85)), float(best_tail.get("confidence", 0.85))),
+                    "source": p_tok.get("source", "ocr"),
+                    "_priority_gdt": True,
+                    "_sub_bboxes": [list(p_tok["bbox"][:4]), list(best_tail["bbox"][:4])],
+                }
+            )
+            consumed_rc_ids.add(id(p_tok))
+            consumed_rc_ids.add(id(best_tail))
+
+    if merged_rc_cands:
+        consumed_boxes = [sb for mc in merged_rc_cands for sb in mc.get("_sub_bboxes", [])]
+        candidates = [
+            c for c in candidates
+            if not any(c.get("bbox") == cb and _rc_prefix_re.match(str(c.get("text") or "").strip()) or (c.get("bbox") == cb and _rc_tail_re.match(str(c.get("text") or "").strip())) for cb in consumed_boxes)
+        ]
+        candidates.extend(merged_rc_cands)
+
+    # Sort priority GD&T/prefixed clusters first, then longer/wider callouts first
     candidates.sort(
         key=lambda c: (
             0 if c.get("_priority_gdt") else 1,
+            -len(str(c.get("text") or "")),
             -(c["bbox"][2] * c["bbox"][3]),
             c["bbox"][1],
             c["bbox"][0],
@@ -1828,13 +2198,28 @@ def _is_non_dimension_noise(text: str) -> bool:
         return True
     if any(p.match(s) for p in _NON_DIM_PATTERNS):
         return True
-    # Revision/grid delta markers (e.g. "C1", "C7", "C2BI", "B 1", "B2") without decimal, angle, or qty (keep genuine radii like R2)
+    # Revision/grid delta markers (e.g. "C1", "C7", "C2BI", "B 1", "B2", "D01", "C01", "C03", "C5 B2", "D01 B11", "Ø01",
+    # "17 KEY B05 D01", "Ø07 B04 14") and zero-padded fake integers ("006", "001")
+    if re.fullmatch(
+        r"[A-HJ-Z]0\d(?:\s+[A-Z]\d{1,2})?|[A-Z]\d\s+[A-Z]\d|[Ø⌀ø∅]0\d(?:\s+[A-Z]\d{1,2})?|0\d{1,4}",
+        s,
+        re.I,
+    ):
+        return True
+    _parts_rev = s.split()
+    if len(_parts_rev) >= 2 and any(re.fullmatch(r"[A-HJ-Z]0\d", pt, re.I) for pt in _parts_rev):
+        if all(re.fullmatch(r"(?:[A-HJ-Z]0\d|[A-Z]\d{1,2}|[Ø⌀ø∅]0\d|\d{1,2}|KEY|SC|CC|SPC)", pt, re.I) for pt in _parts_rev):
+            return True
+    # PDF digital-signature timestamps & timezone offsets (e.g. "10:55:49 +03'00°")
+    if re.search(r"\b\d{1,2}:\d{2}(?::\d{2})?\b|[+-]\d{2}'\d{2}", s):
+        return True
     if not re.fullmatch(r"R\d+(?:[.,]\d+)?", s, re.I) and (_ZONE_DELTA_NOISE_RE.fullmatch(s) or _REVISION_MARKER_RE.fullmatch(s)):
         return True
-    # Single digit + single letter OCR noise (e.g. "1L"), malformed double-dot/zero-decimal tolerance fragments ("..007", ".000"),
+    # Single digit + single letter OCR noise (e.g. "1L"), bare quantity prefixes ("2X", "10X", "11X"),
+    # malformed double-dot/zero-decimal tolerance fragments ("..007", ".000"),
     # bare signed tolerance fragments ("+0.2", "-0.2", "0"), or standalone "@6 PLACES" count labels
     if re.fullmatch(
-        r"\d[A-Za-z]|[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)|0(?:[.,]0+)?|\.{2,}\d+|\.0+|@\s*\d{1,3}\s*(?:PLACES?|PLS\.?)",
+        r"\d[A-Za-z]|\d+\s*[xX×]|[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)|0(?:[.,]0+)?|\.{2,}\d+|\.0+|@\s*\d{1,3}\s*(?:PLACES?|PLS\.?)",
         s,
         re.I,
     ):
@@ -2483,39 +2868,69 @@ def _resolve_pill_balloon_number(
             from inspection.ingest import _run_rapidocr_rec_only
 
             best_txt: Optional[str] = None
-            best_conf = 0.0
-            for scale_f in (2.5, 3.0):
+            best_score = 0.0
+            best_raw_conf = 0.0
+            max_dc_h = max((c[3] for c in digit_comps), default=0)
+            full_h_digits = [c for c in digit_comps if c[3] >= max(5, int(0.65 * max_dc_h))]
+            # Prefer clean un-eroded upscaled crops (prevents closing loops on '4'/'5'/'33'), plus eroded fallback
+            cand_crops: list[np.ndarray] = []
+            for scale_f in (4.0, 3.0, 2.5):
                 up = cv2.resize(norm_sub, None, fx=scale_f, fy=scale_f, interpolation=cv2.INTER_CUBIC)
-                up_er = cv2.erode(up, np.ones((2, 2), np.uint8), iterations=1)
-                for cand_im in (up_er, up):
-                    pad = cv2.copyMakeBorder(cand_im, 14, 14, 22, 22, cv2.BORDER_CONSTANT, value=255)
-                    rec_res = _run_rapidocr_rec_only(pad)
-                    for r_txt, r_conf in rec_res:
-                        norm_t = _normalize_rec_pill_text(r_txt, has_hyphen=has_hyphen)
-                        if norm_t is not None:
-                            # Prefer multi-digit read when 2+ digit components exist
-                            bonus = 0.08 if (len(digit_comps) >= 2 and len(re.sub(r"\D", "", norm_t)) >= 2) else 0.0
-                            if r_conf + bonus > best_conf:
-                                best_conf = r_conf + bonus
-                                best_txt = norm_t
-                if best_txt is not None and best_conf >= 0.78 and (len(digit_comps) == 1 or len(re.sub(r"\D", "", best_txt)) >= 2):
+                cand_crops.append(up)
+                if scale_f in (2.5, 3.0):
+                    cand_crops.append(cv2.erode(up, np.ones((2, 2), np.uint8), iterations=1))
+            # Also include raw un-darkened grayscale interior crop to preserve thin anti-aliased strokes (e.g. '4', '5', '3')
+            H_g, W_g = gray.shape[:2]
+            raw_xt = max(10, int(0.50 * ph)) if pill_style == "filled_endcaps" else max(4, int(0.32 * ph))
+            if pw - 2 * raw_xt < 12:
+                raw_xt = int(0.18 * pw)
+            raw_in = gray[max(0, py + 2) : min(H_g, py + ph - 2), max(0, px + raw_xt) : min(W_g, px + pw - raw_xt)]
+            if raw_in.size > 0 and raw_in.shape[0] >= 8 and raw_in.shape[1] >= 10:
+                if pill_style == "filled":
+                    raw_in = 255 - raw_in
+                cand_crops.append(cv2.resize(raw_in, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC))
+
+            for cand_im in cand_crops:
+                pad = cv2.copyMakeBorder(cand_im, 16, 16, 24, 24, cv2.BORDER_CONSTANT, value=255)
+                rec_res = _run_rapidocr_rec_only(pad)
+                for r_txt, r_conf in rec_res:
+                    norm_t = _normalize_rec_pill_text(r_txt, has_hyphen=has_hyphen)
+                    if norm_t is not None:
+                        n_digits = len(re.sub(r"\D", "", norm_t))
+                        # Strongly prefer multi-digit read when 2+ full-height digit components exist (e.g. '33' over '3')
+                        if len(full_h_digits) >= 2 and n_digits >= 2:
+                            bonus = 0.22
+                        elif len(digit_comps) >= 2 and n_digits >= 2:
+                            bonus = 0.08
+                        else:
+                            bonus = 0.0
+                        # Slight penalty when a raw crop read had leading/trailing bracket junk like '[5' or '[3'
+                        raw_clean_s = str(r_txt or "").strip()
+                        if raw_clean_s != norm_t and not raw_clean_s.isdigit():
+                            bonus -= 0.03
+                        sc = r_conf + bonus
+                        if sc > best_score:
+                            best_score = sc
+                            best_raw_conf = float(r_conf)
+                            best_txt = norm_t
+                if best_txt is not None and best_raw_conf >= 0.88 and (len(full_h_digits) < 2 or len(re.sub(r"\D", "", best_txt)) >= 2):
                     break
 
-            if best_txt is not None:
+            if best_txt is not None and best_raw_conf >= 0.45:
                 m_b = _BALLOON_INT_RE.match(best_txt)
                 if m_b:
                     b_val: int | str = _format_balloon_match(m_b)
                     tok_rec = {
                         "text": best_txt,
                         "bbox": [px + 2, py + 2, max(4, pw - 4), max(4, ph - 4)],
-                        "confidence": round(min(0.99, best_conf), 4),
+                        "confidence": round(min(0.999, best_raw_conf), 4),
                         "source": "rapidocr_rec_crop",
                     }
                     selected = (tok_rec, b_val)
         except Exception:
             pass
 
-    # Connected-component vertical-bar '1' / '11' recovery when CRNN output is non-numeric on thin 1px bars
+    # Connected-component vertical-bar '1' / '11' recovery when CRNN output is non-numeric or very low-conf on thin 1px bars
     if selected is None and should_crop_ocr:
         if len(one_bars) == 1 and len(other_glyphs) == 0:
             tok_1 = {"text": "1", "bbox": [px + 2, py + 2, max(4, pw - 4), max(4, ph - 4)], "confidence": 0.88, "source": "rapidocr_rec_crop"}
@@ -2533,6 +2948,34 @@ def _resolve_pill_balloon_number(
 
     chosen_tok, b_num = selected
     b_str = str(b_num)
+
+    # Disambiguate '11' vs '17': thin '7' with a horizontal top bar & slanted stem is frequently misread as '1'
+    if b_str == "11" and len(one_bars) == 1 and len(other_glyphs) == 1 and norm_sub is not None:
+        c7_x, c7_y, c7_w, c7_h, c7_area = other_glyphs[0]
+        if one_bars[0][0] < c7_x and c7_w >= 5 and (c7_area / float(max(1, c7_w * c7_h))) <= 0.72:
+            # Verify component crop inside norm_sub has a wider top bar shifting left toward bottom
+            # Note: digit_comps coords are in patch space; find glyph bbox inside norm_sub directly
+            sub_bin = (norm_sub < 180).astype(np.uint8)
+            n_sl, _, sl_stats, _ = cv2.connectedComponentsWithStats(sub_bin, connectivity=8)
+            sl_boxes = sorted(
+                [(int(sl_stats[k][0]), int(sl_stats[k][1]), int(sl_stats[k][2]), int(sl_stats[k][3]), int(sl_stats[k][4]))
+                 for k in range(1, n_sl) if sl_stats[k][4] >= 6 and sl_stats[k][3] >= max(5, int(0.55 * norm_sub.shape[0]))],
+                key=lambda c: c[0],
+            )
+            if len(sl_boxes) == 2:
+                rx0, ry0, rw0, rh0, _ = sl_boxes[1]
+                g7 = sub_bin[ry0 : ry0 + rh0, rx0 : rx0 + rw0]
+                if g7.shape[0] >= 7 and g7.shape[1] >= 5:
+                    top_band = g7[: max(2, rh0 // 4), :]
+                    mid_band = g7[rh0 // 3 : max(rh0 // 3 + 2, (2 * rh0) // 3), :]
+                    top_span = float(np.max(np.sum(top_band, axis=1)))
+                    mid_mean = float(np.mean(np.sum(mid_band, axis=1)))
+                    top_right_ink = int(np.sum(top_band[:, rw0 // 2 :]))
+                    bot_right_ink = int(np.sum(g7[max(0, rh0 - max(2, rh0 // 4)) :, max(0, rw0 - max(1, rw0 // 3)) :]))
+                    if top_span >= max(4.0, 1.45 * mid_mean) and top_right_ink >= 3 and bot_right_ink <= 1:
+                        b_num = 17
+                        chosen_tok = {**chosen_tok, "text": "17", "confidence": min(0.92, float(chosen_tok.get("confidence", 0.85)))}
+                        b_str = "17"
 
     # Case C: Left vertical '1' bar + single right digit d ('0'..'9') where OCR missed the leading '1', or two '1' bars read as single '1'
     if b_str == "1" and len(one_bars) == 2 and len(other_glyphs) == 0 and abs(one_bars[0][1] - one_bars[1][1]) <= 6:
@@ -3698,7 +4141,9 @@ def detect_items(
     # Pass 2: Partitioned FCFs first, then pill capsules, circles (excluding B1/B2 rev markers), and datum boxes
     # ------------------------------------------------------------------
     circles, datum_boxes = _detect_circle_and_box_contours(gray, excluded_for_shapes)
-    pills, fcf_boxes = _detect_pill_and_fcf_contours(gray, excluded_for_chars, excluded_for_shapes)
+    # Do NOT exclude notes_area from FCF detection: inflated notes_area bboxes frequently overlap
+    # real GD&T frames beside view edges (e.g. '↗ 0.25 A', '○ 0.010'). Tables/TB/rev remain excluded.
+    pills, fcf_boxes = _detect_pill_and_fcf_contours(gray, excluded_for_chars, excluded_for_chars)
     roughness_tris = _detect_roughness_triangles(gray, excluded_for_shapes, sheet_border, views, inner_frames)
     revision_markers: list[dict[str, Any]] = []
     rev_marker_rows: dict[str, str] = (rev.get("marker_rows") or {}) if isinstance(rev, dict) else {}
@@ -3832,6 +4277,27 @@ def detect_items(
                             cand_fcf_txt = _join_fcf(lead_prefix, cand_crop_rest)
                             cand_gdt = parse_gdt_frame(cand_fcf_txt, default_unit=default_unit)
                             crop_used_toks.extend(s_res)
+                    # Recognition-only fallback on the exact same borderless span recovers tiny decimal points
+                    # that det=True frequently drops (e.g. '0 25 A' -> '0.25 A', '0 010' -> '0.010', '0 20 A B' -> '0.20 A B').
+                    if (
+                        cand_gdt is None
+                        or not re.search(r"\d+[.,]\d+", cand_crop_rest)
+                        or float(cand_gdt.get("value") or 0.0) >= 1.0
+                    ):
+                        rec_span = _run_rapidocr_rec_only(cv2.cvtColor(span_up, cv2.COLOR_GRAY2BGR))
+                        rec_s_txt = " ".join(str(t).strip() for t, _ in (rec_span or []) if str(t).strip()).strip()
+                        if rec_s_txt and re.search(r"\d+[.,]\d+", rec_s_txt):
+                            # Separate glued datum letters after digits (e.g. '0.25A' -> '0.25 A', '0.20AB' -> '0.20 A B')
+                            rec_s_txt = re.sub(r"(\d)([A-HJ-NP-Z])", r"\1 \2", rec_s_txt)
+                            rec_s_txt = re.sub(r"\b([A-HJ-NP-Z])([A-HJ-NP-Z])\b", r"\1 \2", rec_s_txt)
+                            rec_s_txt = re.sub(r"\s+\b[BC][1-9]\b\s*$", "", rec_s_txt).strip()
+                            rec_fcf_txt = _join_fcf(lead_prefix, rec_s_txt)
+                            rec_gdt = parse_gdt_frame(rec_fcf_txt, default_unit=default_unit)
+                            if rec_gdt is not None and float(rec_gdt.get("value") or 99.0) < 1.0:
+                                cand_crop_rest = rec_s_txt
+                                cand_fcf_txt = rec_fcf_txt
+                                cand_gdt = rec_gdt
+                                crop_used_toks.append({"text": rec_s_txt, "confidence": float(rec_span[0][1]) if rec_span else 0.90, "bbox": [fx + div0, y_in0, fw - div0, y_in1 - y_in0]})
                 if (
                     cand_gdt is None
                     or float(cand_gdt.get("value") or 0.0) >= 1.0
@@ -4100,14 +4566,47 @@ def detect_items(
                 kept_reads.append(group[0])
             else:
                 group.sort(key=lambda e: -e["conf"])
-                kept_reads.append(group[0])
+                primary_e = group[0]
+                kept_reads.append(primary_e)
+                p_box = primary_e["bbox"]
+                p_cx = p_box[0] + p_box[2] / 2.0
+                p_cy = p_box[1] + p_box[3] / 2.0
+                p_in_notes = bool(
+                    (notes_bbox and _bbox_contains_center(notes_bbox, p_box, pad=max(140.0, 2.8 * p_box[2])))
+                    or (has_real_inner_notes and inner_notes_bbox and _bbox_contains_center(inner_notes_bbox, p_box, pad=max(140.0, 2.8 * p_box[2])))
+                )
                 for dup in group[1:]:
-                    unread_pill_entries.append({
-                        "pill": dup["pill"],
-                        "bbox": dup["bbox"],
-                        "pill_style": dup["pill_style"],
-                        "classification": dup["classification"],
-                    })
+                    d_box = dup["bbox"]
+                    d_cx = d_box[0] + d_box[2] / 2.0
+                    d_cy = d_box[1] + d_box[3] / 2.0
+                    d_in_notes = bool(
+                        (notes_bbox and _bbox_contains_center(notes_bbox, d_box, pad=max(140.0, 2.8 * d_box[2])))
+                        or (has_real_inner_notes and inner_notes_bbox and _bbox_contains_center(inner_notes_bbox, d_box, pad=max(140.0, 2.8 * d_box[2])))
+                    )
+                    # Preserve bilingual/dual-column note duplicates (e.g. Japanese & English notes sharing #28..#34,
+                    # allowing vertical offset when one language wraps across extra lines)
+                    is_bilingual_note_dup = (
+                        (p_in_notes and d_in_notes)
+                        and float(dup.get("conf", 0.0)) >= 0.85
+                        and float(primary_e.get("conf", 0.0)) >= 0.85
+                        and abs(d_cx - p_cx) >= max(120.0, 2.5 * p_box[2])
+                        and abs(d_cy - p_cy) <= max(90.0, 4.5 * p_box[3])
+                    ) or (
+                        (p_in_notes or d_in_notes)
+                        and float(dup.get("conf", 0.0)) >= 0.85
+                        and float(primary_e.get("conf", 0.0)) >= 0.85
+                        and abs(d_cx - p_cx) >= max(120.0, 2.5 * p_box[2])
+                        and abs(d_cy - p_cy) <= max(28.0, 1.8 * p_box[3])
+                    )
+                    if is_bilingual_note_dup:
+                        kept_reads.append(dup)
+                    else:
+                        unread_pill_entries.append({
+                            "pill": dup["pill"],
+                            "bbox": dup["bbox"],
+                            "pill_style": dup["pill_style"],
+                            "classification": dup["classification"],
+                        })
         read_pill_entries = kept_reads
 
         if unread_pill_entries:
@@ -4519,12 +5018,31 @@ def detect_items(
             for v in (views or [])
         )
         if notes_bbox and _bbox_contains_center(notes_bbox, bbox):
-            continue
+            _in_outer_note_line = any(
+                isinstance(ne.get("bbox"), (list, tuple)) and len(ne["bbox"]) >= 4
+                and _bbox_contains_center(ne["bbox"], bbox, pad=10.0)
+                for ne in (notes_area.get("numbered_notes") or [])
+            )
+            _is_clean_outer_dim = (
+                _parse_dimension_with_hole_depth(text, default_unit=default_unit, general_tolerance=gen_tol) is not None
+                and not _is_non_dimension_noise(text)
+            )
+            if not (_is_clean_outer_dim and (in_active_view or (not _in_outer_note_line and bool(notes_area.get("numbered_notes"))))):
+                continue
         if has_real_inner_notes and inner_notes_bbox and _bbox_contains_center(inner_notes_bbox, bbox):
             _in_w, _in_h = inner_notes_bbox[2], inner_notes_bbox[3]
             _is_giant_inner_union = (_in_w > 0.35 * gray.shape[1] and _in_h > 0.30 * gray.shape[0])
             if not _is_giant_inner_union:
-                if not (in_active_view and _parse_dimension_with_hole_depth(text, default_unit=default_unit, general_tolerance=gen_tol) is not None):
+                _in_actual_note_line = any(
+                    isinstance(ne.get("bbox"), (list, tuple)) and len(ne["bbox"]) >= 4
+                    and _bbox_contains_center(ne["bbox"], bbox, pad=10.0)
+                    for ne in (
+                        list(inner_notes_area.get("numbered_notes") or [])
+                        + list(inner_notes_area.get("cjk_notes") or [])
+                    )
+                )
+                _is_clean_dim_tok = _parse_dimension_with_hole_depth(text, default_unit=default_unit, general_tolerance=gen_tol) is not None
+                if not (_is_clean_dim_tok and (in_active_view or not _in_actual_note_line)):
                     continue
         if _CJK_CHAR_RE.search(text):
             continue
@@ -4970,6 +5488,7 @@ def detect_items(
             text_out = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", text_out)
             text_out = re.sub(r"(\d)\.,(\d)", r"\1.\2", text_out)
             text_out = re.sub(r"(?<=\d)\s*\$(?=\s|$|[±+\-/#])", "°", text_out)
+            text_out = re.sub(r"°\s*[$°]+", "°", text_out)
             text_out = re.sub(r"(?<=\d)\s*'(?=\s*$)", "°", text_out)
             text_out = re.sub(r"(?<=[\d°])\s*#\s*(?=\d+(?:[.,]\d+)?)", " ±", text_out)
             text_out = re.sub(r"(?<=\d)\s*\*\s*(?=(?:0[.,]\d+|[.,]\d+))", "±", text_out)
@@ -4986,7 +5505,14 @@ def detect_items(
             if pdim.get("type") == "linear" and not pdim.get("is_thickness") and not re.search(
                 r"^\s*(?:[Ø⌀ø∅ΦφR°]|\d+\s*[xX×]\s*R\s*\d)|\bDIA\b", text, re.I
             ):
-                if _detect_vector_diameter_symbol(gray, bbox):
+                # Never mistake the '0' in an adjacent split 'R0.' / 'C0.' token for a 'Ø' diameter symbol
+                _has_rc_zero_left = any(
+                    re.fullmatch(r"[RC][O0o][.,]?", str(tk.get("text") or "").strip(), re.I)
+                    and -12.0 <= (bbox[0] - (tk["bbox"][0] + tk["bbox"][2])) <= 24.0
+                    and abs((tk["bbox"][1] + tk["bbox"][3] / 2.0) - (bbox[1] + bbox[3] / 2.0)) <= max(24.0, 1.3 * bbox[3])
+                    for tk in tokens
+                )
+                if not _has_rc_zero_left and _detect_vector_diameter_symbol(gray, bbox):
                     text_out = f"Ø{text_out}"
                     pdim_dia = _parse_dimension_with_hole_depth(text_out, default_unit=default_unit, general_tolerance=gen_tol)
                     if pdim_dia is not None and pdim_dia.get("type") == "diameter":
@@ -5012,7 +5538,8 @@ def detect_items(
                 elif has_explicit_tol:
                     text_out = re.sub(r"^(\s*\d+(?:[.,]\d+)?)\s*", r"\1° ", text.strip(), count=1)
                 else:
-                    text_out = f"{text.strip()}°"
+                    text_out = text.strip() if text.strip().endswith("°") else f"{text.strip()}°"
+                text_out = re.sub(r"°\s*[$°]+", "°", text_out)
                 pdim_ang = _parse_dimension_with_hole_depth(text_out, default_unit=default_unit, general_tolerance=gen_tol)
                 if pdim_ang is not None and pdim_ang.get("type") == "angle":
                     pdim = pdim_ang
@@ -5652,23 +6179,52 @@ def detect_items(
         col_pills = [
             pb for pb in pill_balloons_for_notes
             if pb.id not in claimed_note_pill_ids
-            and (rx - max(130.0, 2.5 * pb.bbox[2])) <= (pb.bbox[0] + pb.bbox[2] / 2.0) <= (rx + max(180.0, 0.28 * rw))
+            and (rx - max(130.0, 2.5 * pb.bbox[2])) <= (pb.bbox[0] + pb.bbox[2] / 2.0) <= (rx + max(180.0, 0.50 * rw))
             and (ry - 24.0) <= (pb.bbox[1] + pb.bbox[3] / 2.0) <= (ry + rh + 24.0)
         ]
         if len(col_pills) >= 2:
+            # Pick the dominant vertical pill column (most aligned pills) rather than median, which breaks
+            # when an inflated notes_area bbox includes a couple of stray drawing pills on its left edge.
+            best_col: list[DetectedItem] = []
+            for seed_pb in col_pills:
+                scx = seed_pb.bbox[0] + seed_pb.bbox[2] / 2.0
+                sbw = max(24.0, float(seed_pb.bbox[2]))
+                grp_pb = [p for p in col_pills if abs((p.bbox[0] + p.bbox[2] / 2.0) - scx) <= max(55.0, 1.15 * sbw)]
+                if len(grp_pb) > len(best_col):
+                    best_col = grp_pb
+            col_pills = best_col
+            col_pills.sort(key=lambda pb: pb.bbox[1])
+            # Split into contiguous vertical sub-columns across large gaps (> 6.5*ph or 180px) so view balloons
+            # aligned above a notes header (e.g. 20/20B/20A above 'UNLESS OTHERWISE SPECIFIED:') stay out of notes!
+            med_ph = float(np.median([pb.bbox[3] for pb in col_pills]))
+            split_gap = max(180.0, 6.5 * med_ph)
+            sub_cols: list[list[DetectedItem]] = [[col_pills[0]]]
+            for pb_c in col_pills[1:]:
+                if (pb_c.bbox[1] - (sub_cols[-1][-1].bbox[1] + sub_cols[-1][-1].bbox[3])) > split_gap:
+                    sub_cols.append([pb_c])
+                else:
+                    sub_cols[-1].append(pb_c)
+            if len(sub_cols) > 1:
+                col_pills = max(sub_cols, key=lambda g: (len(g), g[0].bbox[1]))
             med_cx = float(np.median([pb.bbox[0] + pb.bbox[2] / 2.0 for pb in col_pills]))
             med_bw = float(np.median([pb.bbox[2] for pb in col_pills]))
-            col_pills = [
-                pb for pb in col_pills
-                if abs((pb.bbox[0] + pb.bbox[2] / 2.0) - med_cx) <= max(55.0, 1.15 * med_bw)
-            ]
         if len(col_pills) < 2:
             continue
         col_pills.sort(key=lambda pb: pb.bbox[1])
+        # For bilingual side-by-side notes columns, cap this column's x-right before the next pill column
+        col_max_x = float(rx + rw + 40)
+        for other_pb in pill_balloons_for_notes:
+            ob_cx = other_pb.bbox[0] + other_pb.bbox[2] / 2.0
+            ob_cy = other_pb.bbox[1] + other_pb.bbox[3] / 2.0
+            if (
+                ob_cx > med_cx + max(120.0, 2.5 * med_bw)
+                and (ry - 24.0) <= ob_cy <= (ry + rh + 24.0)
+            ):
+                col_max_x = min(col_max_x, float(other_pb.bbox[0] - 8))
         # Collect all candidate non-balloon tokens inside this notes region (excluding TB/rev/part tables)
         reg_toks = [
             tk for tk in tokens
-            if (rx - 10) <= (tk["bbox"][0] + tk["bbox"][2] / 2.0) <= (rx + rw + 40)
+            if (rx - 10) <= (tk["bbox"][0] + tk["bbox"][2] / 2.0) <= col_max_x
             and (ry - 16) <= (tk["bbox"][1] + tk["bbox"][3] / 2.0) <= (ry + rh + 24)
             and not any(_bbox_contains_center(ex, tk["bbox"]) for ex in excluded_for_chars)
             and not any(_bbox_contains_center(pb.bbox, tk["bbox"], pad=5.0) for pb in pill_balloons_for_notes)
@@ -5677,9 +6233,18 @@ def detect_items(
         for pi_idx, pb_it in enumerate(col_pills):
             px_b, py_b, pw_b, ph_b = pb_it.bbox
             band_y0 = py_b - max(8, int(0.45 * ph_b))
+            if pi_idx > 0:
+                prev_p = col_pills[pi_idx - 1]
+                prev_bot = prev_p.bbox[1] + prev_p.bbox[3]
+                if (py_b - prev_bot) <= max(6, int(0.40 * ph_b)):
+                    # Tightly stacked pills: never reach up into the previous pill's row
+                    band_y0 = max(band_y0, int(round((prev_bot + py_b) / 2.0)) - 1)
             if pi_idx + 1 < len(col_pills):
                 nxt_p = col_pills[pi_idx + 1]
-                band_y1 = nxt_p.bbox[1] - max(4, int(0.28 * nxt_p.bbox[3]))
+                if (nxt_p.bbox[1] - (py_b + ph_b)) <= max(6, int(0.40 * ph_b)):
+                    band_y1 = int(round((py_b + ph_b + nxt_p.bbox[1]) / 2.0))
+                else:
+                    band_y1 = nxt_p.bbox[1] - max(4, int(0.28 * nxt_p.bbox[3]))
             else:
                 band_y1 = ry + rh + 20
             band_toks = [
@@ -5703,6 +6268,9 @@ def detect_items(
                     prev_h = max(12, max(t["bbox"][3] for t in trimmed_lines[-1]))
                     cur_y0 = min(t["bbox"][1] for t in ln_cur)
                     if (cur_y0 - prev_y1) > max(68, int(3.2 * prev_h)):
+                        break
+                    cur_ln_txt = " ".join(str(t.get("text") or "").strip() for t in ln_cur)
+                    if re.search(r"\b(?:KEY|MINOR|TOOLING)\s+CHARACTERISTIC\b", cur_ln_txt, re.I):
                         break
                     trimmed_lines.append(ln_cur)
                 band_lines = trimmed_lines
@@ -5774,6 +6342,16 @@ def detect_items(
         if _view_hdr_only_re.fullmatch(" ".join(ntext.split())):
             continue
         bbox = [int(v) for v in nb[:4]]
+        # Reject title-block boilerplate headers/cells leaked as notes (while keeping real mass/weight callouts)
+        if tb_bbox and len(tb_bbox) >= 4 and _bbox_contains_center(tb_bbox, bbox, pad=10.0):
+            _tb_keep = bool(re.search(r"\b(?:CALCULATED\s+MASS|ESTIMATED\s+WEIGHT|MASS\s*:\s*\d|WEIGHT\s*:\s*\d)", ntext, re.I))
+            _tb_boiler = bool(re.search(
+                r"(?:UNLESS\s+OTHERWISE\s+SPECIFIED|DIMENSIONS\s+ARE\s+IN|ACCORDANCE\s+(?:REF:?\s*)?WITH\s+ASME|THIRD\s+ANGLE\s+PROJECTION|TOLERANCE\s+ON|CAD\s+SYSTEM|DRAWING\s+NUMBER|PROPRIETARY|CONFIDENTIAL)",
+                ntext,
+                re.I,
+            )) or bool(re.fullmatch(r"(?:ANGLE|SCALE|SHEET|SIZE|REV|DATE|WEIGHT|MASS|DRAWN|CHECKED|APPROVED)[.:]?", ntext.strip(), re.I))
+            if _tb_boiler and not _tb_keep:
+                continue
         if any(_bbox_contains_center(bg_r, bbox, pad=12.0) for bg_r in balloon_guided_note_regions):
             continue
         if any(_bbox_iou_xywh(bbox, cb) > 0.45 for cb in claimed_bboxes):
@@ -6051,6 +6629,13 @@ def detect_items(
         seed_txt = re.sub(r"^\s*(?:GENERAL\s+)?NOTES\s*[:.]?\s*", "", seed_txt, flags=re.I).strip()
         if re.fullmatch(r"(?:APPROVED|CHECKED|DRAWN|STAND|APPR\.?|DATE|SCALE|PRODUCTION|PROTOTYPE|RELEASE)", seed_txt, re.I) or re.fullmatch(r"SCALE\s+[0-9Il|]+\s*:\s*[0-9Il|]+", seed_txt, re.I):
             continue
+        # Reject classification + revision bubble clusters (e.g. "KEY B05 D01", "B06", "D03") so they never steal a balloon from its dimension
+        _seed_parts = seed_txt.split()
+        if _seed_parts and all(
+            re.fullmatch(r"(?:KEY|SC|CC|SPC|[A-HJ-Z]0\d|[A-Z]\d{1,2})", pt, re.I)
+            for pt in _seed_parts
+        ):
+            continue
         if sum(ch.isalpha() for ch in seed_txt) < 4 or _view_hdr_only_re.fullmatch(" ".join(seed_txt.split())):
             continue
 
@@ -6170,6 +6755,11 @@ def detect_items(
             and prose_line_count >= 2
             and embedded_items
             and not other_balloons_on_block
+            and not any(
+                nt_e.cls == "note" and _bbox_iou_xywh(full_box_f, nt_e.bbox) > 0.20
+                for nt_e in items
+            )
+            and len(" ".join(" ".join(str(t.get("text") or "") for t in ln) for ln in full_block_lns).split()) <= 32
         ):
             # Consolidate this entire multi-line engineering specification block (e.g. Balloons 13 & 15) under this sole balloon!
             line_strs = [
@@ -6253,6 +6843,7 @@ def detect_items(
         has_near = any(
             o.cls not in ("balloon", "note", "datum_label", "title_block", "revision_table")
             and not o.in_ignored_view
+            and not bool((o.parsed or {}).get("is_reference") or (o.parsed or {}).get("kind") == "REFERENCE")
             and max(0.0, max(o.bbox[0] - (bx_u + bw_u), bx_u - (o.bbox[0] + o.bbox[2]))) <= max(42.0, 0.85 * bw_u)
             and abs((o.bbox[1] + o.bbox[3] / 2.0) - bcy_u) <= max(16.0, 0.85 * bh_u)
             for o in items
@@ -6265,18 +6856,21 @@ def detect_items(
             from inspection.ingest import _run_rapidocr
             _h_g, _w_g = gray.shape[:2]
             _all_balloons_4d = [it for it in items if it.cls == "balloon" and not it.in_ignored_view]
-            for b_it in _unlinked_balloons_4d[:12]:
+            for b_it in _unlinked_balloons_4d[:16]:
                 bx_u, by_u, bw_u, bh_u = [int(v) for v in b_it.bbox[:4]]
                 b_num_str = str(b_it.balloon_number or "").strip()
-                # Check horizontal (0°), vertical side strips (±90°), and diagonal right/left strips (±45°)
+                # Check horizontal (0° right/left), vertical side/below/above strips (±90°), and diagonal right/left strips (±45°)
                 probe_specs = [
-                    ([max(0, bx_u + bw_u - 4), max(0, by_u - 10), min(115, _w_g - max(0, bx_u + bw_u - 4)), min(44, _h_g - max(0, by_u - 10))], [0]),
-                    ([max(0, bx_u - 58), max(0, by_u - 22), max(12, min(58, bx_u)), min(_h_g - max(0, by_u - 22), bh_u + 44)], [-90, 90]),
-                    ([max(0, bx_u + bw_u - 4), max(0, by_u - 8), min(110, _w_g - max(0, bx_u + bw_u - 4)), min(66, _h_g - max(0, by_u - 8))], [45, -45]),
-                    ([max(0, bx_u - 110), max(0, by_u - 8), min(110, bx_u), min(66, _h_g - max(0, by_u - 8))], [-45, 45]),
+                    ([max(0, bx_u + bw_u - 4), max(0, by_u - 10), min(115, _w_g - max(0, bx_u + bw_u - 4)), min(44, _h_g - max(0, by_u - 10))], [0], "horiz"),
+                    ([max(0, bx_u - 115), max(0, by_u - 10), min(115, bx_u), min(44, _h_g - max(0, by_u - 10))], [0], "horiz"),
+                    ([max(0, bx_u - 6), max(0, by_u + bh_u - 2), min(bw_u + 12, _w_g - max(0, bx_u - 6)), min(95, _h_g - max(0, by_u + bh_u - 2))], [-90, 90], "vert_adj"),
+                    ([max(0, bx_u - 6), max(0, by_u - 95), min(bw_u + 12, _w_g - max(0, bx_u - 6)), min(95, by_u)], [-90, 90], "vert_adj"),
+                    ([max(0, bx_u - 58), max(0, by_u - 22), max(12, min(58, bx_u)), min(_h_g - max(0, by_u - 22), bh_u + 44)], [-90, 90], "vert"),
+                    ([max(0, bx_u + bw_u - 4), max(0, by_u - 8), min(110, _w_g - max(0, bx_u + bw_u - 4)), min(66, _h_g - max(0, by_u - 8))], [45, -45], "diag"),
+                    ([max(0, bx_u - 110), max(0, by_u - 8), min(110, bx_u), min(66, _h_g - max(0, by_u - 8))], [-45, 45], "diag"),
                 ]
                 found_4d = False
-                for pbox, degs in probe_specs:
+                for pbox, degs, pkind in probe_specs:
                     if found_4d:
                         break
                     if any(ob is not b_it and _bbox_contains_center(pbox, ob.bbox, pad=4.0) for ob in _all_balloons_4d):
@@ -6306,12 +6900,47 @@ def detect_items(
                         res_r = _run_rapidocr(cv2.cvtColor(pad_r, cv2.COLOR_GRAY2BGR), page=1) or []
                         for tr in res_r:
                             ttxt = str(tr.get("text") or "").strip()
+                            tconf = float(tr.get("confidence") or 0.0)
                             if not ttxt or ttxt == b_num_str or _is_non_dimension_noise(ttxt):
                                 continue
                             ttxt_n = re.sub(r"^([CR])[O0][.,]", r"\g<1>0.", ttxt, flags=re.I)
                             ttxt_n = re.sub(r"(?<=\d),(?=\d)", ".", ttxt_n)
-                            # Never emit bare 1-2 digit integers from rotated probe crops (phantom endcap/leader line hits like '1', '11', '70')
+                            # Reject truncated/artifact OCR fragments seen on non-vertical/leader crops
+                            _tt_s = ttxt_n.strip()
+                            if re.fullmatch(r"(?:\.\d+|\d+\.|[rc]\d+|\d+\s*MM)", _tt_s, re.I):
+                                continue
+                            if pkind != "vert_adj" and re.fullmatch(r"\d{2,}", _tt_s):
+                                continue
+                            # Allow bare 2-digit numbers ONLY on vertical probes directly above/below an unlinked balloon
+                            # when OCR read it with high confidence (>= 0.90) — e.g. vertical 'Ø20' read as '20' under balloon 18
                             if re.fullmatch(r"\d{1,2}", ttxt_n.strip()):
+                                if pkind == "vert_adj" and len(ttxt_n.strip()) == 2 and tconf >= 0.90:
+                                    # Check for leading 'Ø' glyph circle inside rotated strip (RapidOCR often drops Ø
+                                    # or includes its area inside the returned bbox for '20')
+                                    tb_r = tr.get("bbox")
+                                    if isinstance(tb_r, (list, tuple)) and len(tb_r) >= 4:
+                                        tb_1x = [
+                                            max(0, int(round((float(tb_r[0]) - 14.0) / 2.5))),
+                                            max(0, int(round((float(tb_r[1]) - 14.0) / 2.5))),
+                                            max(4, int(round(float(tb_r[2]) / 2.5))),
+                                            max(4, int(round(float(tb_r[3]) / 2.5))),
+                                        ]
+                                        tb_1x_digits = [
+                                            tb_1x[0] + int(round(0.42 * tb_1x[2])),
+                                            tb_1x[1],
+                                            max(4, int(round(0.58 * tb_1x[2]))),
+                                            tb_1x[3],
+                                        ]
+                                        if (
+                                            _detect_vector_diameter_symbol(rc, tb_1x)
+                                            or _detect_vector_diameter_symbol(rc, tb_1x_digits)
+                                            or _detect_vector_diameter_symbol(pad_r, [int(v) for v in tb_r[:4]])
+                                        ):
+                                            ttxt_n = f"Ø{ttxt_n.strip()}"
+                                else:
+                                    continue
+                            elif pkind == "vert_adj" and re.fullmatch(r"0(\d{2})0", ttxt_n.strip()) and tconf < 0.75:
+                                # Skip low-confidence ccw90 misread of 'Ø20' as '0200' when cw90 reads '20' cleanly
                                 continue
                             pdim_r = _parse_dimension_with_hole_depth(ttxt_n, default_unit=default_unit, general_tolerance=gen_tol)
                             if pdim_r is None or pdim_r.get("nominal") is None:
@@ -6322,15 +6951,44 @@ def detect_items(
                                 continue
                             if any(_bbox_iou_xywh(pbox, cb) > 0.40 for cb in claimed_bboxes):
                                 continue
+                            # Map tight OCR box back to original sheet coords for vert_adj strips so adjacent dimensions aren't swallowed
+                            emit_box = list(pbox)
+                            tb_r = tr.get("bbox")
+                            if pkind == "vert_adj" and deg in (90, -90) and isinstance(tb_r, (list, tuple)) and len(tb_r) >= 4:
+                                rx0 = (float(tb_r[0]) - 14.0) / 2.5
+                                ry0 = (float(tb_r[1]) - 14.0) / 2.5
+                                rw0 = float(tb_r[2]) / 2.5
+                                rh0 = float(tb_r[3]) / 2.5
+                                if deg == 90:
+                                    ox0 = px + (pw - (ry0 + rh0))
+                                    oy0 = py + rx0
+                                    ow0, oh0 = rh0, rw0
+                                else:
+                                    ox0 = px + ry0
+                                    oy0 = py + (ph - (rx0 + rw0))
+                                    ow0, oh0 = rh0, rw0
+                                ox0 = max(px, min(px + pw - 8, ox0 - 4))
+                                oy0 = max(py, min(py + ph - 8, oy0 - 12))
+                                ox1 = min(px + pw, ox0 + ow0 + 8)
+                                oy1 = min(py + ph, oy0 + oh0 + 24)
+                                emit_box = [int(round(ox0)), int(round(oy0)), max(12, int(round(ox1 - ox0))), max(12, int(round(oy1 - oy0)))]
+                            # Never hallucinate rotated text overlapping an already-detected dimension/GD&T box
+                            if any(
+                                o.cls not in ("balloon", "note", "datum_label", "title_block", "revision_table")
+                                and not o.in_ignored_view
+                                and (_bbox_iou_xywh(emit_box, o.bbox) > 0.06 or _bbox_contains_center(o.bbox, emit_box, pad=4.0))
+                                for o in items
+                            ):
+                                continue
                             _enrich_and_append(
                                 cls=_map_dimension_type_to_class(pdim_r),
-                                bbox=pbox,
+                                bbox=emit_box,
                                 text=ttxt_n,
-                                conf=max(0.72, float(tr.get("confidence") or 0.80)),
+                                conf=max(0.72, tconf),
                                 source="ocr_rot_rescue",
                                 parsed=pdim_r,
                             )
-                            claimed_bboxes.append(pbox)
+                            claimed_bboxes.append(emit_box)
                             found_4d = True
                             break
                         if found_4d:

@@ -244,6 +244,10 @@ def _normalize_ocr_text(raw: str) -> tuple[str, list[str], float]:
     if not s:
         return "", notes, 0.0
 
+    # Decode CAD symbol-font sequences (e.g. CourierStd '\x01#' -> '±', control shift codes)
+    s = s.replace("\x01#", "±")
+    s = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", s)
+
     # Translate fullwidth characters
     fw_map = str.maketrans("０１２３４５６７８９，．＋－（）［］", "0123456789,.+-()[]")
     s = s.translate(fw_map)
@@ -251,6 +255,8 @@ def _normalize_ocr_text(raw: str) -> tuple[str, list[str], float]:
     # Collapse weird internal spaces
     orig_ws = s
     s = re.sub(r"\s+", " ", s).strip()
+    # Flip trailing quantity marker: 'R0.5 (4X)' -> '4X R0.5'
+    s = re.sub(r"^([^()]*\d[^()]*?)\s*\((\d+)\s*[xX×]\)$", r"\2X \1", s)
     # Normalize Pro/E CAD degree symbol '$' directly after a number (e.g. '4x45 $' -> '4x45°', '120 $' -> '120°')
     s = re.sub(r"(?<=\d)\s*\$(?=\s|$|[±+\-/#])", "°", s)
     # Fix superscript '+0'/'-0' misread as degree '°' before unilateral tolerance (e.g. '23°+0,1' -> '23 +0,1')
@@ -363,9 +369,10 @@ def _normalize_ocr_text(raw: str) -> tuple[str, list[str], float]:
         penalty += 0.15
         s = s_n
 
-    # Normalize OCR leading 'Q' or 'D' (before tol, decimal, 2+ digits, OR after quantity like '4X D8') as 'Ø'
+    # Normalize OCR leading 'Q' or 'D' (before tol, decimal, 2+ digits with non-zero lead, OR after quantity like '4X D8') as 'Ø'
+    # Never convert revision codes with leading zero like 'D01'..'D09' into 'Ø01'..'Ø09'.
     s_dq = re.sub(
-        r"(?:(?<=^)|(?<=[\s(]))(?:Q\s*(?=\d+(?:\.\d+)?|\.\d+)|D\s*(?=\d+(?:\.\d+)?\s*(?:±|[+-]\s*[\d.])|\d{2,}(?:\.\d+)?|\d+\.\d+))"
+        r"(?:(?<=^)|(?<=[\s(]))(?:Q\s*(?=\d+(?:\.\d+)?|\.\d+)|D\s*(?=\d+(?:\.\d+)?\s*(?:±|[+-]\s*[\d.])|[1-9]\d+(?:\.\d+)?|\d+\.\d+))"
         r"|(?:(?<=\d[xX×])|(?<=\d[xX×]\s))[DQ]\s*(?=\d+(?:\.\d+)?|\.\d+)",
         "Ø",
         s,
@@ -382,6 +389,16 @@ def _normalize_ocr_text(raw: str) -> tuple[str, list[str], float]:
         notes.append("Ø normalized from OCR symbol")
         penalty += 0.12
     s = s_dia
+
+    # Fix inverted quantity-diameter prefix (e.g. "Ø2X 70.0" -> "2X Ø70.0")
+    s_inv = re.sub(r"^([Ø])\s*(\d+\s*[xX×])\s*(?=\d|\.\d)", r"\2 \1", s)
+    if s_inv != s:
+        s = s_inv
+        notes.append("reordered Ø after qty prefix")
+        penalty += 0.05
+
+    # Collapse repeated degree symbols (e.g. "1.00 X 45°°" -> "1.00 X 45°")
+    s = re.sub(r"°\s*°+", "°", s)
 
     # Collapse multiple spaces and clean spaces after ± / + / - before numbers
     s = re.sub(r"±\s+", "±", s)
@@ -1380,12 +1397,15 @@ def parse_dimension(
     if not norm:
         return None
 
-    # Reject dates (e.g. "04/02/12", "08.09.10", "2019.07.01"), part codes (e.g. "18327A6029 E"),
+    # Reject dates (e.g. "04/02/12", "08.09.10", "2019.07.01"), timestamps/timezone offsets (e.g. "10:55:49 +03'00"),
+    # revision bubble codes (e.g. "D01", "C01", "D01 B11", "C5 B2", "Ø01"), part codes (e.g. "18327A6029 E"),
     # and bare integer percentages (e.g. "450%") before numeric rules
     if (
         re.fullmatch(r"(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{2,4}", norm)
         or re.fullmatch(r"(?:0?[1-9]|1[0-2])([./-])(?:0?[1-9]|[12]\d|3[01])\1\d{2,4}", norm)
         or re.fullmatch(r"(?:19|20)\d{2}([./-])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])", norm)
+        or re.search(r"\b\d{1,2}:\d{2}(?::\d{2})?\b|[+-]\d{2}'\d{2}", norm)
+        or re.fullmatch(r"[A-HJ-Z]0\d(?:\s+[A-Z]\d{1,2})?|[A-Z]\d\s+[A-Z]\d|Ø0\d(?:\s+[A-Z]\d{1,2})?", norm, re.I)
         or re.fullmatch(r"\d{3,}[A-Za-z]{1,4}\d+(?:\s+[A-Za-z0-9]{1,3})?", norm)
         or re.fullmatch(r"\d+\s*%", norm)
     ):

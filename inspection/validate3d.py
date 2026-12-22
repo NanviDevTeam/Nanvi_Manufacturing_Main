@@ -127,6 +127,11 @@ def _expected_bbox_sorted_mm(feature_spec: dict[str, Any]) -> tuple[Optional[lis
         return sorted([max(xs) - min(xs), max(ys) - min(ys), thk], reverse=True), "spur_gear"
 
     if p_cls in ("TURNED", "GEAR"):
+        rev = next((f for f in feats if f.get("type") == "revolved_profile"), None)
+        if rev and rev.get("outer_diameter") and rev.get("length"):
+            d = float(rev["outer_diameter"]) * (1.0 if str(rev.get("unit") or "mm").lower() == "mm" else scale)
+            l = float(rev["length"]) * (1.0 if str(rev.get("unit") or "mm").lower() == "mm" else scale)
+            return sorted([d, d, l], reverse=True), "revolved_profile"
         outer = next((f for f in feats if f.get("type") == "outer_cylinder"), None)
         if outer and outer.get("diameter") and outer.get("length"):
             d = float(outer["diameter"]) * scale
@@ -774,7 +779,9 @@ def export_glb_from_stl(stl_path: str | Path, glb_out_path: str | Path) -> Optio
         import trimesh  # type: ignore
 
         mesh = trimesh.load(str(stl_p), force="mesh")
-        mesh.fix_normals()
+        from .mesh_qa import clean_trimesh
+
+        mesh = clean_trimesh(mesh)
         # Split vertex normals across sharp machined edges (>= 32 deg) while smoothing curved cylinders/cones/gears
         try:
             mesh = trimesh.graph.smooth_shade(mesh, angle=math.radians(32.0))
@@ -836,9 +843,13 @@ def validate_3d_model(
     project_id: str = "default",
     budget: Any = None,
     qa_attempt: int = 1,
+    render_preview: bool = False,
 ) -> dict[str, Any]:
-    """Run all deterministic Stage 8 validations first (bbox, density weight, feature counts, 2D re-projection),
-    and invoke Gemini 3D-vs-2D silhouette XOR diff QA only if deterministic checks still fail."""
+    """Run all deterministic Stage 8 validations first (bbox, density weight, mesh QA,
+    feature counts, 2D re-projection), and invoke Gemini 3D-vs-2D silhouette XOR diff QA
+    only if deterministic checks still fail."""
+    from .mesh_qa import inspect_mesh_quality
+
     p_cls = str(feature_spec.get("part_class", "PRISMATIC")).upper()
     out_p = Path(out_dir) if out_dir else (Path(build_result["stl_path"]).parent if build_result.get("stl_path") else None)
 
@@ -850,6 +861,15 @@ def validate_3d_model(
         drawing_weight_override=drawing_weight_override,
     )
     chk_feats = check_feature_counts(build_result, feature_spec)
+    chk_mesh: dict[str, Any] = (
+        inspect_mesh_quality(
+            build_result["stl_path"],
+            brep_volume_mm3=build_result.get("volume_mm3"),
+            auto_repair=True,
+        )
+        if build_result.get("stl_path")
+        else {"check": "mesh_quality", "passed": None, "message": "No STL mesh available for Trimesh QA."}
+    )
     ov_path = (out_p / f"{stem}_reprojection_overlay.png") if out_p else None
     xor_pairs: list[tuple[dict[str, Any], np.ndarray, np.ndarray]] = []
     chk_reproj = reproject_and_score(
@@ -862,11 +882,17 @@ def validate_3d_model(
     )
 
     glb_path = None
+    preview_path = None
     if out_p and build_result.get("stl_path"):
         glb_res = export_glb_from_stl(build_result["stl_path"], out_p / f"{stem}.glb")
         glb_path = str(glb_res) if glb_res else None
+        if render_preview:
+            from .preview3d import render_mesh_multiview_preview
 
-    checks = [chk_bbox, chk_wt, chk_feats, chk_reproj]
+            pv_res = render_mesh_multiview_preview(build_result["stl_path"], out_p / f"{stem}_preview_2x2.png")
+            preview_path = str(pv_res) if pv_res else None
+
+    checks = [chk_bbox, chk_wt, chk_feats, chk_mesh, chk_reproj]
     failed_messages = [c["message"] for c in checks if c.get("passed") is False]
     for w in (build_result.get("build_warnings") or []):
         failed_messages.append(str(w))
@@ -911,9 +937,11 @@ def validate_3d_model(
         "bounding_box": chk_bbox,
         "weight": chk_wt,
         "feature_counts": chk_feats,
+        "mesh_quality": chk_mesh,
         "reprojection": chk_reproj,
         "messages": failed_messages,
         "glb_path": glb_path,
+        **({"preview_path": preview_path} if preview_path else {}),
         **({"xor_diff_path": xor_diff_path} if xor_diff_path else {}),
         **({"ai_visual_qa": ai_qa_result} if ai_qa_result else {}),
     }

@@ -18,6 +18,7 @@ import math
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from .geometry2d import clean_polygon_points, validate_hole_positions_in_profile
 from .mechanical_standards import (
     compute_iso68_thread_geometry,
     involute_gear_profile_points,
@@ -48,18 +49,9 @@ def _plane(b3d: Any, name: str, offset: float, direction: float = 1.0):
 
 
 def _face(b3d: Any, points: Sequence[Sequence[float]]):
-    pts: list[tuple[float, float]] = []
-    for p in points:
-        pt = (float(p[0]), float(p[1]))
-        if not pts or math.hypot(pt[0] - pts[-1][0], pt[1] - pts[-1][1]) > 1e-5:
-            pts.append(pt)
-    if len(pts) >= 2 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= 1e-5:
-        pts.pop()
+    pts = clean_polygon_points(points, min_area=1e-6, ccw=True)
     if len(pts) < 3:
-        raise ValueError("A profile needs at least three distinct points")
-    area = sum(pts[i][0] * pts[(i + 1) % len(pts)][1] - pts[(i + 1) % len(pts)][0] * pts[i][1] for i in range(len(pts)))
-    if area < 0:
-        pts.reverse()
+        raise ValueError("A profile needs at least three distinct valid points")
     vertices = [b3d.Vector(x, y, 0) for x, y in pts]
     vertices.append(vertices[0])
     return b3d.Face(b3d.Wire.make_polygon(vertices))
@@ -663,14 +655,28 @@ def build123d_solid_from_features(
         if has_top or has_front or has_side:
             try:
                 prisms: list[Any] = []
+                top_outline_clean: list[tuple[float, float]] = []
                 if has_top:
-                    tpts = [(float(p[0]) * scale, float(p[1]) * scale) for p in outline if len(p) >= 2]
+                    tpts = clean_polygon_points(
+                        [(float(p[0]) * scale, float(p[1]) * scale) for p in outline if len(p) >= 2],
+                        min_area=1e-4,
+                        ccw=True,
+                    )
+                    top_outline_clean = tpts
                     prisms.append(b3d.extrude(_face(b3d, tpts), amount=thickness))
                 if has_front:
-                    fpts = [(float(p[0]) * scale, float(p[1]) * scale) for p in front_profile if len(p) >= 2]
+                    fpts = clean_polygon_points(
+                        [(float(p[0]) * scale, float(p[1]) * scale) for p in front_profile if len(p) >= 2],
+                        min_area=1e-4,
+                        ccw=True,
+                    )
                     prisms.append(_prism(b3d, "XZ", 0.0, fpts, width, direction=1.0))
                 if has_side:
-                    spts = [(float(p[0]) * scale, float(p[1]) * scale) for p in side_profile if len(p) >= 2]
+                    spts = clean_polygon_points(
+                        [(float(p[0]) * scale, float(p[1]) * scale) for p in side_profile if len(p) >= 2],
+                        min_area=1e-4,
+                        ccw=True,
+                    )
                     prisms.append(_prism(b3d, "YZ", 0.0, spts, length, direction=1.0))
                 csg = prisms[0]
                 for extra in prisms[1:]:
@@ -681,6 +687,19 @@ def build123d_solid_from_features(
                 if float(csg_bb.size.X) < 0.85 * length or float(csg_bb.size.Y) < 0.85 * width or float(csg_bb.size.Z) < 0.85 * thickness:
                     raise ValueError("CSG intersection shrank envelope below confirmed drawing dimensions")
                 body = csg
+                if top_outline_clean:
+                    _hole_checks: list[dict[str, Any]] = []
+                    for hf in features:
+                        ht = str(hf.get("type") or "").lower()
+                        if ht == "hole_pattern":
+                            hdia = float(hf.get("major_diameter") or hf.get("diameter") or 0.0) * scale
+                            for hx_u, hy_u in hole_pattern_positions(hf, default_center=(length / (2.0 * scale), width / (2.0 * scale))):
+                                _hole_checks.append({"position": (hx_u * scale, hy_u * scale), "radius": hdia / 2.0, "label": "hole_pattern"})
+                        elif ht in {"hole", "through_hole", "blind_hole", "tapped_hole", "counterbore", "countersink"} and isinstance(hf.get("position"), (list, tuple)) and len(hf["position"]) >= 2:
+                            hdia = float(hf.get("major_diameter") or hf.get("diameter") or 0.0) * scale
+                            _hole_checks.append({"position": (float(hf["position"][0]) * scale, float(hf["position"][1]) * scale), "radius": hdia / 2.0, "label": ht})
+                    for diag in validate_hole_positions_in_profile(top_outline_clean, _hole_checks):
+                        warnings.append(f"2D geometry check: {diag['message']}")
             except Exception as exc:
                 warnings.append(f"build123d orthographic CSG intersection fell back to box ({exc}).")
                 points = [(0, 0), (length, 0), (length, width), (0, width)]

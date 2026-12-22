@@ -21,10 +21,14 @@ All scripts launch [`../launcher.py`](../launcher.py) — no `.bat` files requir
 
 ## Running the 2 Buttons
 
-### Windows (no `.bat`)
-- **All-in-one GUI window:** Right-click `launchers/Start_Nanvi.ps1` → *Run with PowerShell*, OR create a Desktop shortcut:
-  - Target: `C:\path\to\repo\.venv\Scripts\pythonw.exe "C:\path\to\repo\launcher.py"`
-- **Separate buttons:** `launchers/Update_App.ps1` and `launchers/Open_App.ps1`
+### Windows (no `.bat`, never opens in VS Code)
+Windows opens `.ps1` files in Notepad/VS Code when double-clicked, so run this **once** to create real double-clickable Desktop shortcuts (`.lnk`):
+```powershell
+powershell -ExecutionPolicy Bypass -File .\launchers\Create_Windows_Shortcuts.ps1
+```
+This puts two icons right on the Desktop:
+- **Nanvi Open App** — starts the server automatically and opens `http://127.0.0.1:8000` in your browser (Chrome/default)
+- **Nanvi Update App** — pulls the latest Git updates and refreshes dependencies only if `requirements.txt` changed
 
 ### macOS
 1. Run once in Terminal (if permissions were not preserved):

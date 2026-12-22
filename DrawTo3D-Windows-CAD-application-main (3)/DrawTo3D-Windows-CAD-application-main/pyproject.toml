@@ -1,0 +1,22 @@
+[project]
+name = "drawto3d"
+version = "0.12.0"
+requires-python = ">=3.11"
+
+[tool.black]
+line-length = 130
+
+[tool.ruff]
+line-length = 130
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+ignore = ["E741", "UP042"]
+
+[tool.ruff.lint.per-file-ignores]
+"core/importers/ocr.py" = ["E501"]  # an embedded PowerShell script
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

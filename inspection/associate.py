@@ -20,6 +20,8 @@ from typing import Any, Optional, Sequence
 import cv2
 import numpy as np
 
+from .spatial_index import SpatialRectIndex
+
 logger = logging.getLogger(__name__)
 
 INSPECTABLE_CLASSES: frozenset[str] = frozenset(
@@ -65,14 +67,34 @@ def _attach_balloon_to_target(
         existing_bnums.append(b_num)
     existing_bnums.sort(key=_balloon_sort_key)
 
-    target["balloon_numbers"] = existing_bnums
-    target["balloon_number"] = existing_bnums[0] if existing_bnums else b_num
-    target["balloon_source"] = "existing"
-    target.setdefault("balloon_bbox", balloon["bbox"])
-    target.setdefault("linked_to_id", balloon["id"])
+    prev_primary = target.get("balloon_number")
+    prev_method = str(target.get("association_method") or "")
+    _prio = {"leader_line": 3, "row_alignment": 2, "vlm_leader_pick": 2, "nearest": 1, "nearest_neighbor": 1}
+    prev_prio = _prio.get(prev_method, 0)
+    new_prio = _prio.get(str(method or ""), 0)
 
-    # Keep leader_line as primary method on shared callouts if at least one balloon traced via leader
-    if target.get("association_method") != "leader_line" or method == "leader_line":
+    target["balloon_numbers"] = existing_bnums
+    new_primary = existing_bnums[0] if existing_bnums else b_num
+    target["balloon_number"] = new_primary
+    target["balloon_source"] = "existing"
+    # Keep balloon_bbox/linked_to_id aligned with the highest-priority association method;
+    # among equal-priority associations, prefer the primary (lowest-sorted) balloon number.
+    should_replace_owner = (
+        "balloon_bbox" not in target
+        or new_prio > prev_prio
+        or (
+            new_prio == prev_prio
+            and b_num is not None
+            and str(b_num) == str(new_primary)
+            and str(new_primary) != str(prev_primary)
+        )
+    )
+    if should_replace_owner:
+        target["balloon_bbox"] = balloon["bbox"]
+        target["linked_to_id"] = balloon["id"]
+
+    # Preserve stronger geometric methods (leader_line / row_alignment) over weaker fallbacks (nearest)
+    if new_prio >= prev_prio:
         target["association_method"] = method
         target["leader_path"] = polyline
 
@@ -782,12 +804,20 @@ def _link_nearest_target(
 
     best_t: Optional[dict[str, Any]] = None
     best_score = float("inf")
-    for t in targets:
-        if t["id"] in used_target_ids:
-            continue
+    hard_cap = float(sheet_diag) if sheet_diag and sheet_diag > 0 else float("inf")
+    if len(targets) >= 12:
+        idx = SpatialRectIndex([(t, t["bbox"]) for t in targets if t["id"] not in used_target_ids])
+        search_r = min(hard_cap, max(sheet_diag * 0.40, max(v_diags.values(), default=0.0) * 0.40, 1.0))
+        candidates = [t for _, _, t in idx.query_within_distance((bcx, bcy, 0.0, 0.0), search_r)]
+    else:
+        candidates = [t for t in targets if t["id"] not in used_target_ids]
+    for t in candidates:
         if v_boxes and not _same_view_allowed(balloon, t, v_boxes, v_diags):
             continue
-        max_dist = _max_leader_len_for_pair(balloon, t, v_diags, sheet_diag, view_frac=0.35, no_view_frac=0.22)
+        max_dist = min(
+            hard_cap,
+            _max_leader_len_for_pair(balloon, t, v_diags, sheet_diag, view_frac=0.35, no_view_frac=0.22),
+        )
         d, pt_t = _point_to_rect_distance(bcx, bcy, t["bbox"])
         if d > max_dist:
             continue
@@ -1065,6 +1095,76 @@ def associate_characteristics(
         else:
             ignored_other.append(it)
 
+    # Pre-association stacked limit-pair merge: combine directly stacked top/bottom limit halves
+    # (e.g. Ø54.98 / Ø54.96, 21.25 / 20.75, Ø59.2 / Ø58.8) BEFORE linking balloons so an orphaned
+    # bottom half never steals an adjacent GD&T or reference balloon (e.g. 13, 20B, 15).
+    if len(inspectable) >= 2:
+        _pre_lim_re = re.compile(r"^\s*([Ø⌀ø∅RC]?)\s*(\d+(?:\.\d+)?)\s*([°]?)\s*$")
+        _merged_drop_ids: set[str] = set()
+        _sorted_insp = sorted(inspectable, key=lambda it: (float(it["bbox"][1]), float(it["bbox"][0])))
+        for i_t, top_it in enumerate(_sorted_insp):
+            tid_t = str(top_it.get("id") or "")
+            if tid_t in _merged_drop_ids:
+                continue
+            if top_it.get("cls") not in ("linear_dim", "diameter_dim", "radius_dim", "chamfer_dim", "angular_dim"):
+                continue
+            mt = _pre_lim_re.match(str(top_it.get("text") or ""))
+            if not mt:
+                continue
+            t_pre, t_num_s, t_suf = mt.group(1), mt.group(2), mt.group(3)
+            t_val = float(t_num_s)
+            tx, ty, tw, th = [float(v) for v in top_it["bbox"][:4]]
+            for bot_it in _sorted_insp[i_t + 1 :]:
+                tid_b = str(bot_it.get("id") or "")
+                if tid_b in _merged_drop_ids:
+                    continue
+                if bot_it.get("cls") != top_it.get("cls"):
+                    continue
+                bx_m, by_m, bw_m, bh_m = [float(v) for v in bot_it["bbox"][:4]]
+                if by_m - (ty + th) > max(10.0, 0.45 * max(th, bh_m)):
+                    break
+                if by_m < ty + 0.35 * th:
+                    continue
+                ov_xm = max(0.0, min(tx + tw, bx_m + bw_m) - max(tx, bx_m))
+                if ov_xm < 0.55 * min(tw, bw_m):
+                    continue
+                mb = _pre_lim_re.match(str(bot_it.get("text") or ""))
+                if not mb:
+                    continue
+                b_pre, b_num_s, b_suf = mb.group(1), mb.group(2), mb.group(3)
+                if (t_pre.upper() != b_pre.upper()) and (t_pre and b_pre):
+                    continue
+                if t_suf != b_suf:
+                    continue
+                b_val = float(b_num_s)
+                hi_v, lo_v = max(t_val, b_val), min(t_val, b_val)
+                if hi_v <= lo_v or lo_v <= 0:
+                    continue
+                rel_diff = (hi_v - lo_v) / max(hi_v, 1e-6)
+                if rel_diff > (0.72 if t_pre.upper() == "R" else 0.30):
+                    continue
+                # Merge bottom half into top half cleanly
+                use_pre = "Ø" if (t_pre or b_pre) in ("Ø", "⌀", "ø", "∅") else (t_pre or b_pre)
+                lo_s = b_num_s if b_val <= t_val else t_num_s
+                hi_s = t_num_s if b_val <= t_val else b_num_s
+                merged_txt = f"{use_pre}{lo_s}-{hi_s}{t_suf}"
+                mx0, my0 = int(min(tx, bx_m)), int(min(ty, by_m))
+                mx1, my1 = int(max(tx + tw, bx_m + bw_m)), int(max(ty + th, by_m + bh_m))
+                top_it["text"] = merged_txt
+                top_it["bbox"] = [mx0, my0, max(1, mx1 - mx0), max(1, my1 - my0)]
+                mp = dict(top_it.get("parsed") or {})
+                mp["lower_limit"] = lo_v
+                mp["upper_limit"] = hi_v
+                mp["nominal"] = round((lo_v + hi_v) / 2.0, 4)
+                mp["tolerance_type"] = "limits"
+                mp["raw_text"] = merged_txt
+                top_it["parsed"] = mp
+                _merged_drop_ids.add(tid_b)
+                break
+        if _merged_drop_ids:
+            inspectable = [it for it in inspectable if str(it.get("id") or "") not in _merged_drop_ids]
+            items[:] = [it for it in items if str(it.get("id") or "") not in _merged_drop_ids]
+
     # Extract layout exclusions + per-view bounds + text interior mask for leader tracing
     tb_bbox = (layout.get("title_block") or {}).get("bbox")
     rev = layout.get("revision_table")
@@ -1213,9 +1313,12 @@ def associate_characteristics(
                 )
                 if not same_num and not in_notes_zone and not nt_in_zone and (nt.get("parsed") or {}).get("note_number") is None:
                     continue
-                row_right = (-14.0 <= (nx - (bx + bw)) <= max(95.0, 1.85 * bw)) and ((ny - 14.0) <= bcy <= (ny + nh + 14.0))
-                if (same_num and d_nt <= max(280.0, 6.0 * bw)) or row_right:
-                    score_nt = (0.0 if same_num else 25.0) + d_nt
+                # Prefer matching the note whose FIRST line aligns vertically with the pill center
+                first_line_cy = ny + min(nh / 2.0, max(9.0, 0.55 * bh))
+                row_right = (-14.0 <= (nx - (bx + bw)) <= max(240.0, 3.6 * bw)) and (abs(first_line_cy - bcy) <= max(20.0, 0.90 * bh))
+                # Keep bilingual/side-by-side note balloons matched to their own column (never jump 500px across)
+                if (same_num and d_nt <= max(160.0, 3.2 * bw)) or row_right:
+                    score_nt = (0.0 if same_num else 25.0) + d_nt + abs(first_line_cy - bcy) * 2.0
                     if score_nt < best_note_d:
                         best_note_d = score_nt
                         matched_note = nt
@@ -1223,8 +1326,13 @@ def associate_characteristics(
                 for nt in notes:
                     if nt.get("_note_pill_linked"):
                         continue
+                    nx_z, ny_z, _, nh_z = [float(v) for v in nt["bbox"][:4]]
+                    first_cy_z = ny_z + min(nh_z / 2.0, max(9.0, 0.55 * bh))
+                    # Never shift a note pill vertically onto a different note paragraph or into the title block
+                    if abs(first_cy_z - bcy) > max(36.0, 1.6 * bh):
+                        continue
                     d_nt, _ = _point_to_rect_distance(bcx, bcy, nt["bbox"])
-                    if d_nt <= max(180.0, 0.08 * gray.shape[1]) and d_nt < best_note_d:
+                    if d_nt <= max(240.0, 0.08 * gray.shape[1]) and d_nt < best_note_d:
                         best_note_d = d_nt
                         matched_note = nt
             return matched_note
@@ -1266,9 +1374,18 @@ def associate_characteristics(
                     [[int(round(bcx)), int(round(bcy))], [int(round(pt_nt[0])), int(round(pt_nt[1]))]],
                 )
                 b["linked_to_cls"] = "note"
-            elif b.get("view_id") is None and (
-                (notes_bbox and len(notes_bbox) >= 4 and notes_bbox[0] <= bcx <= notes_bbox[0] + notes_bbox[2] + 25.0 and notes_bbox[1] - 15.0 <= bcy <= notes_bbox[1] + notes_bbox[3] + 15.0)
-                or (inner_notes_bbox and len(inner_notes_bbox) >= 4 and inner_notes_bbox[0] - 25.0 <= bcx <= inner_notes_bbox[0] + inner_notes_bbox[2] + 25.0 and inner_notes_bbox[1] - 15.0 <= bcy <= inner_notes_bbox[1] + inner_notes_bbox[3] + 15.0)
+            elif (
+                b.get("view_id") is None
+                and (
+                    (notes_bbox and len(notes_bbox) >= 4 and notes_bbox[0] <= bcx <= notes_bbox[0] + notes_bbox[2] + 25.0 and notes_bbox[1] - 15.0 <= bcy <= notes_bbox[1] + notes_bbox[3] + 15.0)
+                    or (inner_notes_bbox and len(inner_notes_bbox) >= 4 and inner_notes_bbox[0] - 25.0 <= bcx <= inner_notes_bbox[0] + inner_notes_bbox[2] + 25.0 and inner_notes_bbox[1] - 15.0 <= bcy <= inner_notes_bbox[1] + inner_notes_bbox[3] + 15.0)
+                )
+                and not any(
+                    it.get("id") not in linked_target_ids
+                    and abs((it["bbox"][1] + it["bbox"][3] / 2.0) - bcy) <= max(18.0, 0.85 * bh)
+                    and -10.0 <= max(it["bbox"][0] - (bx + bw), bx - (it["bbox"][0] + it["bbox"][2])) <= max(45.0, 1.0 * bw)
+                    for it in inspectable
+                )
             ):
                 # Never fall back to pairing a note-zone pill with a datum or title-block item
                 b["linked_to_cls"] = "note"
@@ -1279,23 +1396,43 @@ def associate_characteristics(
         # (either within direct stub distance OR connected via continuous horizontal leader ink)
         for b in remaining_balloons:
             bx, by, bw, bh = [float(v) for v in b["bbox"][:4]]
-            bcy = by + bh / 2.0
+            bcx, bcy = bx + bw / 2.0, by + bh / 2.0
+            b_exit_ref = _detect_balloon_exit_side(b, gray, segments)
             for ref_it in list(reference_items):
                 rx, ry, rw, rh = [float(v) for v in ref_it["bbox"][:4]]
-                rcy = ry + rh / 2.0
+                rcx, rcy = rx + rw / 2.0, ry + rh / 2.0
                 if abs(rcy - bcy) > max(18.0, 0.85 * bh):
                     continue
+                # Respect balloon exit side: never jump backwards across a balloon pointing the opposite way
+                if b_exit_ref in ("R", "right") and rcx < bcx - 4.0:
+                    continue
+                if b_exit_ref in ("L", "left") and rcx > bcx + 4.0:
+                    continue
+                # Never promote a reference_item when another balloon sits between b and ref_it or overlaps ref_it
+                span_x0 = min(bx + bw, rx + rw) if max(rx - (bx + bw), bx - (rx + rw)) > 0 else min(bx, rx)
+                span_x1 = max(bx, rx) if max(rx - (bx + bw), bx - (rx + rw)) > 0 else max(bx + bw, rx + rw)
+                blocked_by_balloon = any(
+                    ob is not b
+                    and (span_x0 - 4.0) <= (ob["bbox"][0] + ob["bbox"][2] / 2.0) <= (span_x1 + 4.0)
+                    and abs((ob["bbox"][1] + ob["bbox"][3] / 2.0) - bcy) <= max(28.0, 1.8 * bh)
+                    for ob in remaining_balloons
+                )
+                if blocked_by_balloon:
+                    continue
                 gap_lr = max(rx - (bx + bw), bx - (rx + rw))
-                direct_ok = -10.0 <= gap_lr <= max(160.0, 4.2 * bw)
+                # Guard against promoting tall vertical parenthesized reference dims (e.g. "(Ø22 -0.09/-0.15)")
+                # without direct tight contact or continuous horizontal leader ink
+                is_tall_vert_ref = rh > max(2.2 * bh, 1.4 * rw)
+                direct_ok = (-10.0 <= gap_lr <= (14.0 if is_tall_vert_ref else max(160.0, 4.2 * bw)))
                 ink_ok = False
-                if not direct_ok and max(160.0, 4.2 * bw) < gap_lr <= min(560.0, 0.25 * w):
+                if not direct_ok and gap_lr <= min(560.0, 0.25 * w) and (gap_lr > 14.0 if is_tall_vert_ref else gap_lr > max(160.0, 4.2 * bw)):
                     cx0_r = max(0, int(bx + bw if rx >= bx else rx + rw))
                     cx1_r = min(w, int(rx if rx >= bx else bx))
                     cy0_r = max(0, int(min(bcy, rcy) - max(6.0, 0.35 * bh)))
                     cy1_r = min(h, int(max(bcy, rcy) + max(6.0, 0.35 * bh)))
                     if cx1_r > cx0_r + 4 and cy1_r > cy0_r:
                         cov_r = float(np.mean(np.any(gray[cy0_r:cy1_r, cx0_r:cx1_r] < 185, axis=0)))
-                        ink_ok = cov_r >= 0.50
+                        ink_ok = cov_r >= (0.72 if is_tall_vert_ref else 0.50)
                 if direct_ok or ink_ok:
                     same_side_insp = any(
                         abs((it["bbox"][1] + it["bbox"][3] / 2.0) - bcy) <= max(18.0, 0.80 * bh)
@@ -1359,6 +1496,65 @@ def associate_characteristics(
                 linked_target_ids.add(tight_t["id"])
             else:
                 step2b_balloons.append(b)
+
+        # Step 2a-long: Lock row-aligned targets connected by a straight horizontal leader line (up to 650px)
+        # BEFORE general leader tracing / nearest fallback, so adjacent balloons pointing at notes/ref dims
+        # (e.g. 1->AREA A, 7->2X(1.5), 15->2X(20.0)) never steal another balloon's same-row dimension (2A, 8, 17).
+        step2b_after_long: list[dict[str, Any]] = []
+        for b in step2b_balloons:
+            bx, by, bw, bh = [float(v) for v in b["bbox"][:4]]
+            bcx, bcy = bx + bw / 2.0, by + bh / 2.0
+            best_lt: Optional[dict[str, Any]] = None
+            best_lt_gap = float("inf")
+            for cand_t in inspectable:
+                if cand_t.get("id") in linked_target_ids:
+                    continue
+                tx, ty, tw, th = [float(v) for v in cand_t["bbox"][:4]]
+                # Match same visual row (center within 14px, OR balloon center inside tall stacked limit bbox)
+                same_row_lt = (
+                    abs((ty + th / 2.0) - bcy) <= max(14.0, 0.72 * bh)
+                    or ((ty - 4.0) <= bcy <= (ty + th + 4.0))
+                )
+                if not same_row_lt:
+                    continue
+                gap_lt = max(tx - (bx + bw), bx - (tx + tw))
+                if not (45.0 < gap_lt <= min(680.0, 0.28 * w)):
+                    continue
+                # Never jump over another balloon between b and cand_t
+                sx0 = min(bx + bw, tx + tw)
+                sx1 = max(bx, tx)
+                if any(
+                    ob is not b
+                    and (sx0 - 4.0) <= (ob["bbox"][0] + ob["bbox"][2] / 2.0) <= (sx1 + 4.0)
+                    and abs((ob["bbox"][1] + ob["bbox"][3] / 2.0) - bcy) <= max(18.0, 0.90 * bh)
+                    for ob in remaining_balloons
+                ):
+                    continue
+                # Verify continuous horizontal leader ink bridging b to cand_t
+                cx0_l = max(0, int(bx + bw if tx >= bx else tx + tw))
+                cx1_l = min(w, int(tx if tx >= bx else bx))
+                cy0_l = max(0, int(bcy - max(5.0, 0.30 * bh)))
+                cy1_l = min(h, int(bcy + max(5.0, 0.30 * bh)))
+                if cx1_l <= cx0_l + 6 or cy1_l <= cy0_l:
+                    continue
+                strip_l = gray[cy0_l:cy1_l, cx0_l:cx1_l]
+                bg_thr_l = min(220, int(np.percentile(strip_l, 90)) - 25)
+                cov_l = float(np.mean(np.any(strip_l < max(185, bg_thr_l), axis=0)))
+                if cov_l >= 0.55 and gap_lt < best_lt_gap:
+                    best_lt_gap = gap_lt
+                    best_lt = cand_t
+            if best_lt is not None:
+                _, target_pt = _point_to_rect_distance(bcx, bcy, best_lt["bbox"])
+                _attach_balloon_to_target(
+                    b,
+                    best_lt,
+                    "row_alignment",
+                    [[int(round(bcx)), int(round(bcy))], [int(round(target_pt[0])), int(round(target_pt[1]))]],
+                )
+                linked_target_ids.add(best_lt["id"])
+            else:
+                step2b_after_long.append(b)
+        step2b_balloons = step2b_after_long
 
         # Step 2b: Trace leader lines for remaining balloons onto unlinked targets
         unmatched_balloons: list[dict[str, Any]] = []
@@ -1553,15 +1749,65 @@ def associate_characteristics(
                 except Exception as exc:
                     logger.debug("Gemini balloon picker skipped/fallback: %s", exc)
 
+            # Build stacked limit-pair partner set: if target A (e.g. Ø54.98) is already linked, do not let
+            # an unrelated row's balloon steal its unmerged stacked partner B (e.g. Ø54.96 directly beneath it).
+            def _is_stacked_with_linked(cand: dict[str, Any]) -> bool:
+                cx, cy, cw, ch = [float(v) for v in cand["bbox"][:4]]
+                ct = str(cand.get("text") or "").strip()
+                c_cls = cand.get("cls")
+                for lk in inspectable:
+                    if lk.get("id") not in linked_target_ids or lk.get("id") == cand.get("id"):
+                        continue
+                    if lk.get("cls") != c_cls:
+                        continue
+                    lx, ly, lw, lh = [float(v) for v in lk["bbox"][:4]]
+                    ov_x = max(0.0, min(cx + cw, lx + lw) - max(cx, lx))
+                    if ov_x < 0.55 * min(cw, lw):
+                        continue
+                    v_gap = max(cy - (ly + lh), ly - (cy + ch))
+                    if v_gap > max(12.0, 0.65 * max(ch, lh)):
+                        continue
+                    # Both share same prefix (e.g. Ø/R/C) or are bare numbers of similar length
+                    lt = str(lk.get("text") or "").strip()
+                    if (ct[:1] == lt[:1] and ct[:1] in ("Ø", "ø", "R", "C")) or (ct[:1].isdigit() and lt[:1].isdigit()):
+                        return True
+                return False
+
+            nearest_candidates = [it for it in inspectable if it.get("id") in linked_target_ids or not _is_stacked_with_linked(it)]
             target = _link_nearest_target(
                 b,
-                inspectable,
+                nearest_candidates,
                 linked_target_ids,
                 sheet_diag,
                 view_bboxes_by_id=view_bboxes_by_id,
                 view_diag_map=view_diag_map,
                 excluded_regions=hard_cross_exclusions,
             )
+            # Do not let a balloon with a horizontal leader on the target-facing side jump far vertically
+            # in nearest-neighbor fallback to steal an unrelated row's dimension (e.g. 1->2A, 7->8, 15->17, 27->24, 28->26).
+            if target is not None:
+                tb_n = target["bbox"]
+                tcx_n = float(tb_n[0]) + float(tb_n[2]) / 2.0
+                tcy_n = float(tb_n[1]) + float(tb_n[3]) / 2.0
+                if abs(tcy_n - bcy) > max(55.0, 2.5 * float(bh)):
+                    b_exit_n = _detect_balloon_exit_side(b, gray, segments)
+                    has_side_ink = False
+                    if b_exit_n in ("L", "R", "left", "right"):
+                        has_side_ink = True
+                    else:
+                        # Handle balloons with a revision circle on the opposite side (e.g. '[15] (D08)' pointing left)
+                        cy0_s = max(0, int(round(bcy - 4)))
+                        cy1_s = min(h, int(round(bcy + 5)))
+                        if tcx_n < bcx:
+                            sx0_s, sx1_s = max(0, int(round(bx - 36))), max(0, int(round(bx)))
+                        else:
+                            sx0_s, sx1_s = min(w, int(round(bx + bw))), min(w, int(round(bx + bw + 36)))
+                        if sx1_s > sx0_s + 8 and cy1_s > cy0_s:
+                            strip_s = gray[cy0_s:cy1_s, sx0_s:sx1_s]
+                            bg_thr_s = min(220, int(np.percentile(strip_s, 90)) - 25)
+                            has_side_ink = float(np.mean(strip_s < max(185, bg_thr_s))) >= 0.08
+                    if has_side_ink:
+                        target = None
             if target is None:
                 # Allow shared nearest inspectable target only when directly touching (<= 24px)
                 target = _link_nearest_target(

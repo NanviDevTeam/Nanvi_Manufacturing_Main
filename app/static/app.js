@@ -4,6 +4,7 @@ import { GLTFLoader } from "/static/vendor/GLTFLoader.js";
 import { initQuotationModule, onExternalQuotationUpdated, switchQuoteView } from "/static/quotations.js?v=2.8.0";
 import { initMetrologyModule, refreshMetrologyWorkspace } from "/static/metrology.js?v=1.3.0";
 import { initUxSuite, nanviConfirm, openPdfPreviewModal, updateBreadcrumbs } from "/static/ux-suite.js";
+import { buildDrawTo3DAnnotations, createDrawTo3DMaterial, getStudioEnvMap } from "/static/drawto3d-viewer.js?v=1.0.0";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -83,14 +84,24 @@ async function api(path, opts = {}) {
         nextInit = { ...(init || {}), headers: hdrs };
       }
     }
-    const isSilentCalc = urlStr.includes("/quotations-v2/calculate");
+    const isSilentCalc =
+      urlStr.includes("/quotations-v2/calculate") ||
+      urlStr.includes("/drawto3d/material") ||
+      urlStr.includes("/drawto3d/validate-values") ||
+      urlStr.includes("/api/health") ||
+      urlStr.includes("/api/assistant/health") ||
+      urlStr.includes("/api/assistant/history") ||
+      urlStr.includes("/auth/verify-session") ||
+      urlStr.includes("/yolo/health");
     let clickedBtn = null;
     if (!isSilentCalc && lastClick.el && (Date.now() - lastClick.ts) < 350 && document.contains(lastClick.el)) {
       clickedBtn = lastClick.el;
       clickedBtn.classList.add("is-loading");
     }
-    activeRequests += 1;
-    setGlobalBusy(true);
+    if (!isSilentCalc) {
+      activeRequests += 1;
+      setGlobalBusy(true);
+    }
     try {
       const resp = await origFetch(input, nextInit);
       if (resp.status === 401 && isApiCall && !urlStr.includes("/auth/login") && !urlStr.includes("/auth/register") && !urlStr.includes("/auth/verify-session")) {
@@ -102,8 +113,10 @@ async function api(path, opts = {}) {
       }
       return resp;
     } finally {
-      activeRequests = Math.max(0, activeRequests - 1);
-      if (activeRequests === 0) setGlobalBusy(false);
+      if (!isSilentCalc) {
+        activeRequests = Math.max(0, activeRequests - 1);
+        if (activeRequests === 0) setGlobalBusy(false);
+      }
       if (clickedBtn) clickedBtn.classList.remove("is-loading");
     }
   };
@@ -1604,10 +1617,7 @@ function renderAnalysis() {
         [`${avgConf}%`, "Overall Confidence"],
         [(a.file_type || "").toUpperCase(), "File Format"],
       ].map(([v, l]) => `<div class="stat"><b>${esc(v)}</b><span>${l}</span></div>`).join("");
-      let stage3d = inspData.stage3d || (insp3dState.projectId === p.id ? insp3dState.data : null);
-      if (!stage3d || !stage3d.build3d) {
-        stage3d = await runInspectionBuild3d(false, false);
-      }
+      const stage3d = insp3dState.projectId === p.id ? insp3dState.data : (inspData.stage3d || null);
       if (state.project?.id === p.id) {
         renderInspectionSummaryTable(inspData, stage3d);
       }
@@ -1756,11 +1766,9 @@ async function saveMeasurementFeasibility({ rebuild3d = true, silentToast = fals
       await renderDims();
     }
     let stage3d = null;
-    if (rebuild3d) {
-      stage3d = await runInspectionBuild3d(true, state.step === 4);
-    }
+    // DrawTo3D runs directly from the uploaded drawing file — do not trigger 3D rebuild from Step 2 table edits.
     if (!silentToast) {
-      toast("Measurement feasibility saved & synced universally!");
+      toast("Measurement feasibility saved.");
     }
     return stage3d;
   } catch (e) {
@@ -1859,45 +1867,67 @@ function initViewer() {
   const el = $("#viewer"), w = el.clientWidth || 800, h = el.clientHeight || 540;
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
   renderer.localClippingEnabled = true;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.0;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
   renderer.setSize(w, h);
   el.insertBefore(renderer.domElement, el.firstChild);
 
   const scene = new THREE.Scene();
+  const studioEnv = getStudioEnvMap(THREE, renderer);
   const cam = new THREE.PerspectiveCamera(36, w / h, 0.1, 100000);
   const controls = new OrbitControls(cam, renderer.domElement);
   controls.enableDamping = true;
 
-  // Studio CAD Lighting (bright, shadow-free lighting so gray 3D solids never look black/dark)
-  scene.add(new THREE.AmbientLight(0xffffff, 1.05));
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 0.85));
-  const d1 = new THREE.DirectionalLight(0xffffff, 1.15);
+  // Balanced studio fill lamps (DrawTo3D: with studio env active, lamps only add gentle highlights)
+  const amb = new THREE.AmbientLight(0xffffff, 0.55);
+  const hemi = new THREE.HemisphereLight(0xffffff, 0xcbd5e1, 0.55);
+  const d1 = new THREE.DirectionalLight(0xffffff, 0.85);
   d1.position.set(1.8, 2.6, 2.2);
-  scene.add(d1);
-  const d2 = new THREE.DirectionalLight(0xf8fafc, 0.75);
+  const d2 = new THREE.DirectionalLight(0xf8fafc, 0.45);
   d2.position.set(-2.0, -1.2, -1.8);
-  scene.add(d2);
-  const d3 = new THREE.DirectionalLight(0xffffff, 0.55);
+  const d3 = new THREE.DirectionalLight(0xffffff, 0.35);
   d3.position.set(0.0, 2.0, -2.2);
-  scene.add(d3);
+  scene.add(amb, hemi, d1, d2, d3);
 
   V = {
     renderer,
     scene,
+    studioEnv,
+    lights: { amb, hemi, d1, d2, d3 },
     cam,
     controls,
     group: new THREE.Group(),
     dims: new THREE.Group(),
+    d23Annos: null,
+    d23PartSize: 35,
+    loadedCutaway: false,
     size: new THREE.Vector3(),
     ctr: new THREE.Vector3(),
     box: new THREE.Box3(),
+    fitBox: new THREE.Box3(),
     clipPlane: new THREE.Plane(new THREE.Vector3(0, 0, -1), 0),
     el,
   };
   scene.add(V.group, V.dims);
+  const _lastCamSig = { px: NaN, py: NaN, pz: NaN, tx: NaN, ty: NaN, tz: NaN, qx: NaN, qy: NaN, qz: NaN, qw: NaN };
   (function loop() {
     requestAnimationFrame(loop);
     controls.update();
+    if (V.d23Annos?.faceCamera) {
+      const cp = cam.position, ct = controls.target, cq = cam.quaternion;
+      const moved =
+        Math.abs(cp.x - _lastCamSig.px) > 1e-4 || Math.abs(cp.y - _lastCamSig.py) > 1e-4 || Math.abs(cp.z - _lastCamSig.pz) > 1e-4 ||
+        Math.abs(ct.x - _lastCamSig.tx) > 1e-4 || Math.abs(ct.y - _lastCamSig.ty) > 1e-4 || Math.abs(ct.z - _lastCamSig.tz) > 1e-4 ||
+        Math.abs(cq.x - _lastCamSig.qx) > 1e-4 || Math.abs(cq.y - _lastCamSig.qy) > 1e-4 || Math.abs(cq.z - _lastCamSig.qz) > 1e-4 || Math.abs(cq.w - _lastCamSig.qw) > 1e-4;
+      if (moved) {
+        _lastCamSig.px = cp.x; _lastCamSig.py = cp.y; _lastCamSig.pz = cp.z;
+        _lastCamSig.tx = ct.x; _lastCamSig.ty = ct.y; _lastCamSig.tz = ct.z;
+        _lastCamSig.qx = cq.x; _lastCamSig.qy = cq.y; _lastCamSig.qz = cq.z; _lastCamSig.qw = cq.w;
+        V.d23Annos.faceCamera(cam, ct);
+      }
+    }
     renderer.render(scene, cam);
     drawTriad(cam);
   })();
@@ -2056,8 +2086,13 @@ function setView(v) {
       V.renderer.setSize(w, h);
       V.cam.aspect = w / h;
     }
-    const maxSpan = Math.max(V.size.x, V.size.y, V.size.z, 1);
-    const d = maxSpan * 1.85 + 1, c = V.ctr;
+    const fitB = V.fitBox && !V.fitBox.isEmpty() ? V.fitBox : V.box;
+    const fSize = fitB.isEmpty() ? V.size : fitB.getSize(new THREE.Vector3());
+    const fCtr = fitB.isEmpty() ? V.ctr : fitB.getCenter(new THREE.Vector3());
+    const maxSpan = Math.max(fSize.x, fSize.y, fSize.z, 1);
+    const fovRad = THREE.MathUtils.degToRad(V.cam.fov);
+    const distH = (maxSpan * 0.58) / Math.tan(fovRad / 2);
+    const d = Math.max(distH * 1.18, maxSpan * 1.55) + 1;
     V.cam.near = Math.max(0.05, maxSpan / 2000);
     V.cam.far = Math.max(100000, maxSpan * 200);
     V.cam.updateProjectionMatrix();
@@ -2065,19 +2100,26 @@ function setView(v) {
       V.controls.minDistance = Math.max(0.5, maxSpan * 0.08);
       V.controls.maxDistance = Math.max(500, maxSpan * 25);
     }
-    const pos = {
-      front: [0, 0, 1],
-      back: [0, 0, -1],
-      top: [0, 1, 0.0001],
-      side: [1, 0, 0],
-      iso: [0.85, 0.68, 0.92],
-    }[v] || [0.85, 0.68, 0.92];
+    // Exact DrawTo3D views mapped through m.rotation.x = -Math.PI/2 (local Z -> world Y, local Y -> world -Z)
+    const viewSpec = {
+      iso: { pos: [0.60, 0.42, -0.82], up: [0, 1, 0] },
+      side: { pos: [0.0, 0.0001, -1.0], up: [0, 1, 0] },
+      front: { pos: [0, 0, 1], up: [0, 1, 0] },
+      back: { pos: [0, 0, -1], up: [0, 1, 0] },
+      top: { pos: [0, 1, 0.0001], up: [0, 0, -1] },
+    }[v] || { pos: [0.60, 0.42, -0.82], up: [0, 1, 0] };
     const prevDamp = V.controls.enableDamping;
     V.controls.enableDamping = false;
-    V.cam.position.set(c.x + pos[0] * d, c.y + pos[1] * d, c.z + pos[2] * d);
-    V.controls.target.copy(c);
+    V.cam.up.set(viewSpec.up[0], viewSpec.up[1], viewSpec.up[2]);
+    V.cam.position.set(
+      fCtr.x + viewSpec.pos[0] * d,
+      fCtr.y + viewSpec.pos[1] * d,
+      fCtr.z + viewSpec.pos[2] * d
+    );
+    V.controls.target.copy(fCtr);
     V.controls.update();
     V.controls.enableDamping = prevDamp;
+    if (V.d23Annos?.faceCamera) V.d23Annos.faceCamera(V.cam, V.controls.target);
     V.renderer.render(V.scene, V.cam);
     drawTriad(V.cam);
   }
@@ -2087,12 +2129,64 @@ function setView(v) {
 
 $$("#viewBtns button").forEach((b) => (b.onclick = () => setView(b.dataset.v)));
 $("#resetView").onclick = () => setView("iso");
-$("#wire").onchange = (e) => V?.group.traverse((o) => { if (o.material && !o.isSprite) o.material.wireframe = e.target.checked; });
-$("#dimToggle").onchange = (e) => V && (V.dims.visible = e.target.checked);
+$("#wire").onchange = (e) => V?.group.traverse((o) => { if (o.isMesh && o.userData?.isBody && o.material) o.material.wireframe = e.target.checked; });
+$("#dimToggle").onchange = (e) => {
+  if (!V) return;
+  const on = e.target.checked;
+  V.dims.visible = on;
+  if (V.d23Annos?.group) V.d23Annos.group.visible = on;
+};
+if ($("#edgesToggle")) {
+  $("#edgesToggle").onchange = (e) => {
+    const on = e.target.checked;
+    V?.group.traverse((o) => { if (o.isLineSegments && o.userData?.isEdge) o.visible = on; });
+  };
+}
+
+function applyDrawTo3DLights(matDef) {
+  if (!V?.lights) return;
+  const isPlain = !matDef || matDef.plain;
+  V.scene.environment = isPlain ? null : V.studioEnv;
+  V.lights.amb.intensity = isPlain ? 0.95 : 0.35;
+  V.lights.hemi.intensity = isPlain ? 0.85 : 0.45;
+  V.lights.d1.intensity = isPlain ? 1.15 : 0.65;
+  V.lights.d2.intensity = isPlain ? 0.72 : 0.35;
+  V.lights.d3.intensity = isPlain ? 0.55 : 0.25;
+}
+
+function applyLiveDrawTo3DMaterial(materialName) {
+  if (!V) return;
+  const d23 = insp3dState.data?.drawto3d;
+  const mats = d23?.materials || [];
+  const matDef = mats.find((mt) => mt.name === materialName) || null;
+  if (d23) d23.appearance = materialName;
+  applyDrawTo3DLights(matDef);
+  const wireOn = Boolean($("#wire")?.checked);
+  V.group.traverse((o) => {
+    if (!o.isMesh || !o.userData?.isBody) return;
+    const isCut = Boolean(o.userData?.isCutFace);
+    const nextMat = createDrawTo3DMaterial(THREE, matDef, V.d23PartSize || 35, isCut, V.studioEnv);
+    nextMat.wireframe = wireOn;
+    if (o.material && typeof o.material.dispose === "function") o.material.dispose();
+    o.material = nextMat;
+  });
+}
+window.__applyLiveDrawTo3DMaterial = applyLiveDrawTo3DMaterial;
 
 function applySectionCut() {
   if (!V) return;
   const on = Boolean($("#sectionCutToggle")?.checked);
+  const data = insp3dState.data;
+  // Exact DrawTo3D B-rep quarter cut-away with orange cut faces when available
+  if (data?.drawto3d?.cutaway_glb && data?.urls?.cutaway_glb) {
+    if ($("#sectionCutSlider")) $("#sectionCutSlider").style.display = "none";
+    const wantCut = on;
+    if (Boolean(V.loadedCutaway) !== wantCut) {
+      const targetUrl = wantCut ? data.urls.cutaway_glb : data.urls.glb;
+      loadGlbUrlIntoViewer(targetUrl, data, wantCut);
+    }
+    return;
+  }
   if ($("#sectionCutSlider")) $("#sectionCutSlider").style.display = on ? "inline-block" : "none";
   const frac = +($("#sectionCutSlider")?.value ?? 0);
   if (on && !V.box.isEmpty()) {
@@ -2100,7 +2194,7 @@ function applySectionCut() {
     V.clipPlane.constant = midZ;
   }
   V.group.traverse((o) => {
-    if (o.material && !o.isSprite) {
+    if (o.isMesh && o.userData?.isBody && o.material) {
       o.material.clippingPlanes = on ? [V.clipPlane] : [];
       o.material.needsUpdate = true;
     }
@@ -2127,14 +2221,16 @@ function syncModelInfoFromInspection3d(data) {
   const spec = data.feature_spec || {};
   const b3d = data.build3d || {};
   const v3d = data.validation3d || {};
+  const d23 = data.drawto3d || {};
   const bboxMm = extractBboxArrayMm(b3d, v3d);
-  const basisMap = { nominal: "Nominal", min: "Min", max: "Max", mean: "Mid-Tolerance Mean" };
-  const basisLabel = basisMap[spec.value_mode || "nominal"] || "Nominal";
+  const verdict = d23.verdict || v3d.verdict || "BUILT";
+  const badgeCls = verdict === "PASS" ? "ok" : (verdict === "PASS WITH CHECKS" ? "warn" : (verdict === "FAIL" ? "err" : "info"));
   if ($("#modelInfo")) {
     const mmText = Array.isArray(bboxMm) ? `${bboxMm.map((n) => Number(n).toFixed(2)).join(" × ")} mm` : "-";
     const vol = b3d.volume_mm3 != null ? Number(b3d.volume_mm3).toFixed(2) : "-";
+    const modeLabel = d23.mode === "manual" ? "Manual Entry" : "Auto from Drawing";
     $("#modelInfo").innerHTML =
-      `<b>Table-Driven 3D Solid (${esc(spec.part_class || "PART")})</b> <span class="badge ok">Built From Table [${esc(basisLabel)}]</span>` +
+      `<b>DrawTo3D B-rep Solid (${esc(spec.part_class || "REVOLVED")})</b> <span class="badge ${badgeCls}">${esc(verdict)} [${esc(modeLabel)}]</span>` +
       `<div class="hint" style="margin-top:8px"><b>Bounding Box (mm):</b> ${esc(mmText)}<br/><b>Volume:</b> ${esc(vol)} mm&sup3;</div>`;
   }
   const chks = v3d.checks || [];
@@ -2147,14 +2243,36 @@ function syncModelInfoFromInspection3d(data) {
   }
 }
 
-function loadGlbUrlIntoViewer(url, insp3d = null) {
+function loadGlbUrlIntoViewer(url, insp3d = null, isCutaway = null) {
   initViewer();
+  const data = insp3d || insp3dState.data;
+  const wantCut = isCutaway !== null ? Boolean(isCutaway) : Boolean($("#sectionCutToggle")?.checked && data?.drawto3d?.cutaway_glb && data?.urls?.cutaway_glb);
+  const actualUrl = isCutaway === null && wantCut ? data.urls.cutaway_glb : url;
+  const d23 = data?.drawto3d || null;
+  const matDef = (d23?.materials || []).find((mt) => mt.name === d23?.appearance) || null;
+  const edgesOn = $("#edgesToggle") ? Boolean($("#edgesToggle").checked) : true;
+  const dimsOn = $("#dimToggle") ? Boolean($("#dimToggle").checked) : true;
+  const wireOn = Boolean($("#wire")?.checked);
+
+  applyDrawTo3DLights(matDef);
+
   new GLTFLoader().load(
-    url,
+    actualUrl,
     (gltf) => {
       V.group.clear();
+      V.dims.clear();
+      V.d23Annos = null;
+      V.loadedCutaway = wantCut;
+
       const m = gltf.scene;
       m.rotation.x = -Math.PI / 2;
+
+      // Measure part radius/size in local coordinates for accurate wood grain & lathe groove scale
+      const localBox = new THREE.Box3().setFromObject(m);
+      const localSize = localBox.getSize(new THREE.Vector3());
+      const partSize = Math.max(localSize.x, localSize.z, 1) * 0.5;
+      V.d23PartSize = partSize;
+
       m.traverse((o) => {
         if (o.isMesh) {
           if (o.geometry) {
@@ -2163,41 +2281,71 @@ function loadGlbUrlIntoViewer(url, insp3d = null) {
               o.geometry.computeVertexNormals();
             }
           }
-          const hasSplitNormals = Boolean(o.geometry?.attributes?.normal);
-          o.material = new THREE.MeshStandardMaterial({
-            color: 0xb8bec6,
-            emissive: 0x22262c,
-            emissiveIntensity: 0.20,
-            metalness: 0.18,
-            roughness: 0.42,
-            flatShading: !hasSplitNormals,
-            side: THREE.DoubleSide,
-          });
+          const isCut = /cut_face/i.test(o.name || "") || /cut_face/i.test(o.parent?.name || "");
+          o.userData.isBody = true;
+          o.userData.isCutFace = isCut;
+          const mat = createDrawTo3DMaterial(THREE, matDef, partSize, isCut, V.studioEnv);
+          mat.wireframe = wireOn;
+          o.material = mat;
+
           const e = new THREE.LineSegments(
-            new THREE.EdgesGeometry(o.geometry, 28),
-            new THREE.LineBasicMaterial({ color: 0x1e293b })
+            new THREE.EdgesGeometry(o.geometry, 26),
+            new THREE.LineBasicMaterial({ color: 0x2b3440 })
           );
+          e.userData.isEdge = true;
+          e.visible = edgesOn;
           o.add(e);
         }
       });
+
+      // Exact DrawTo3D CAD-sketch 3D dimension annotations inside the profile plane y = 0
+      const hasD23Annos = Boolean(d23?.annotations && Array.isArray(d23.annotations.shapes) && d23.annotations.shapes.length > 0);
+      if (hasD23Annos) {
+        const annos = buildDrawTo3DAnnotations(THREE, d23.annotations);
+        annos.group.visible = dimsOn;
+        m.add(annos.group);
+        V.d23Annos = annos;
+      }
+
       V.group.add(m);
       m.updateMatrixWorld(true);
-      const box = new THREE.Box3().setFromObject(m);
-      V.box.copy(box);
-      box.getSize(V.size);
-      box.getCenter(V.ctr);
-      const b3d = (insp3d || insp3dState.data)?.build3d;
-      const v3d = (insp3d || insp3dState.data)?.validation3d;
-      const rawDims = extractBboxArrayMm(b3d, v3d) || [V.size.x, V.size.z, V.size.y];
-      const dims = Array.isArray(rawDims) ? rawDims.map((v) => +(+v).toFixed(2)) : [V.size.x, V.size.z, V.size.y].map((v) => +v.toFixed(2));
-      buildDims(box, dims, getViewMeasurementsData());
-      applySectionCut();
+
+      // Compute tight bounding box of the solid itself
+      const solidBox = new THREE.Box3();
+      m.traverse((o) => {
+        if (o.isMesh && o.userData?.isBody) {
+          solidBox.expandByObject(o);
+        }
+      });
+      V.box.copy(solidBox);
+      solidBox.getSize(V.size);
+      solidBox.getCenter(V.ctr);
+
+      // Fit camera to include both the solid and DrawTo3D annotations
+      const fitBox = solidBox.clone();
+      if (hasD23Annos && dimsOn && V.d23Annos) {
+        const inv = m.matrixWorld;
+        for (const p of V.d23Annos.extent) {
+          fitBox.expandByPoint(p.clone().applyMatrix4(inv));
+        }
+      }
+      V.fitBox.copy(fitBox);
+
+      if (!hasD23Annos && !d23) {
+        const b3d = data?.build3d;
+        const v3d = data?.validation3d;
+        const rawDims = extractBboxArrayMm(b3d, v3d) || [V.size.x, V.size.z, V.size.y];
+        const dims = Array.isArray(rawDims) ? rawDims.map((v) => +(+v).toFixed(2)) : [V.size.x, V.size.z, V.size.y].map((v) => +v.toFixed(2));
+        buildDims(solidBox, dims, getViewMeasurementsData());
+        V.dims.visible = dimsOn;
+      }
+
       setView(state.currentView || "iso");
     },
     undefined,
     (err) => {
       console.error("GLB load error:", err);
-      toast("Failed to load 3D mesh in viewport. Try clicking 'Rebuild 3D'.", true);
+      toast("Failed to load 3D mesh in viewport. Try clicking 'Convert with DrawTo3D'.", true);
     }
   );
 }
@@ -2296,29 +2444,68 @@ function renderInspection3dPanel(data) {
       $("#inspReprojScoreBadge").textContent = rep.match_score != null ? `Match: ${Math.round(rep.match_score * 100)}%` : "Overlay";
     }
   }
+  if (typeof window.renderDrawTo3DPanel === "function") {
+    window.renderDrawTo3DPanel(data);
+  }
 }
+
+window.__onDrawTo3DRebuild = (data) => {
+  if (!data) return;
+  insp3dState.projectId = data.project_id || state.project?.id;
+  renderInspection3dPanel(data);
+  updateMeas3dBanner(data);
+  if (data.validation3d?.glb_path && data.urls?.glb) {
+    insp3dState.preferTableModel = true;
+    syncModelInfoFromInspection3d(data);
+    renderBelowViewMeasurements(state.currentView);
+    loadGlbUrlIntoViewer(data.urls.glb, data);
+  }
+};
+window.toast = toast;
+
+const _build3dInFlight = new Map();
 
 async function runInspectionBuild3d(refresh = false, loadViewer = true) {
   const p = state.project;
   if (!p) return null;
-  try {
-    const res = await fetch(`/api/inspection/projects/${p.id}/build3d${refresh ? "?refresh=true" : ""}`, { method: "POST" });
-    if (!res.ok) throw new Error(await res.text());
-    const data = await res.json();
-    insp3dState.projectId = p.id;
-    renderInspection3dPanel(data);
-    updateMeas3dBanner(data);
-    if (loadViewer && data.validation3d?.glb_path && data.urls?.glb) {
+  if (!refresh && insp3dState.projectId === p.id && insp3dState.data?.build3d) {
+    const cached = insp3dState.data;
+    if (loadViewer && cached.validation3d?.glb_path && cached.urls?.glb) {
       insp3dState.preferTableModel = true;
-      syncModelInfoFromInspection3d(data);
+      syncModelInfoFromInspection3d(cached);
       renderBelowViewMeasurements(state.currentView);
-      loadGlbUrlIntoViewer(data.urls.glb, data);
+      loadGlbUrlIntoViewer(cached.urls.glb, cached);
     }
-    return data;
-  } catch (e) {
-    toast("Inspection 3D build failed: " + (e.message || e), true);
-    return null;
+    return cached;
   }
+  const key = p.id;
+  if (!refresh && _build3dInFlight.has(key)) {
+    return _build3dInFlight.get(key);
+  }
+  const promise = (async () => {
+    try {
+      const res = await fetch(`/api/inspection/projects/${p.id}/build3d${refresh ? "?refresh=true" : ""}`, { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      insp3dState.projectId = p.id;
+      renderInspection3dPanel(data);
+      updateMeas3dBanner(data);
+      if (loadViewer && data.validation3d?.glb_path && data.urls?.glb) {
+        insp3dState.preferTableModel = true;
+        syncModelInfoFromInspection3d(data);
+        renderBelowViewMeasurements(state.currentView);
+        loadGlbUrlIntoViewer(data.urls.glb, data);
+      }
+      return data;
+    } catch (e) {
+      toast("DrawTo3D build failed: " + (e.message || e), true);
+      return null;
+    } finally {
+      _build3dInFlight.delete(key);
+    }
+  })();
+  if (!refresh) _build3dInFlight.set(key, promise);
+  return promise;
 }
 
 if ($("#inspBuild3dBtn")) $("#inspBuild3dBtn").onclick = () => runInspectionBuild3d(true, true);
@@ -2515,35 +2702,18 @@ async function renderPreview() {
     renderBelowViewMeasurements(state.currentView);
     return;
   }
-  if (inspState.dirty && inspState.projectId === p.id && $("#inspReviewTbl tbody tr[data-idx]")) {
-    if (inspState._rebuildTimer) {
-      clearTimeout(inspState._rebuildTimer);
-      inspState._rebuildTimer = null;
-    }
-    await saveAndRegenerateInspection({ keepFocus: false, silentToast: true });
-  }
-  let inspData = null;
-  try {
-    inspData = await fetchInspectionProjectCached(p.id);
-  } catch {
-    inspData = null;
-  }
   let insp3d = insp3dState.projectId === p.id && insp3dState.data ? insp3dState.data : null;
   if (!insp3d || !insp3d.build3d) {
     insp3d = await runInspectionBuild3d(false, false);
   }
+  // Do NOT block the 3D Model tab on the Ballooning/OCR pipeline; use DrawTo3D sheet image directly.
   const mini = $("#miniDrawImg");
   if (mini) {
-    const fallbackMini = () => {
+    mini.onerror = () => {
       mini.onerror = null;
-      mini.src = `${API}/projects/${p.id}/file/preview?t=${Date.now()}`;
+      mini.src = `${API}/projects/${p.id}/file/preview`;
     };
-    if (inspData?.urls?.overlay) {
-      mini.onerror = fallbackMini;
-      mini.src = inspData.urls.overlay;
-    } else {
-      fallbackMini();
-    }
+    mini.src = `/api/inspection/projects/${p.id}/drawto3d/sheet-image`;
   }
   insp3dState.preferTableModel = true;
   const canUseTableGlb = Boolean(insp3d?.build3d?.ok && insp3d?.validation3d?.glb_path && insp3d?.urls?.glb);
@@ -3349,11 +3519,34 @@ function renderInspectionReview() {
     if (imgEl.complete && imgEl.naturalWidth > 0) syncInspCanvasSize();
   }
   if ($("#dlInspXlsxBtn")) $("#dlInspXlsxBtn").href = data.urls.xlsx;
+  if ($("#dlInspAs9102Btn") && data.urls.as9102_xlsx) $("#dlInspAs9102Btn").href = data.urls.as9102_xlsx;
+  if ($("#dlInspAs9102Step2Btn") && data.urls.as9102_xlsx) $("#dlInspAs9102Step2Btn").href = data.urls.as9102_xlsx;
+  if ($("#dlInspVectorPdfBtn") && data.urls.ballooned_pdf) $("#dlInspVectorPdfBtn").href = data.urls.ballooned_pdf;
+  if ($("#dlInspVectorPdfStep2Btn") && data.urls.ballooned_pdf) $("#dlInspVectorPdfStep2Btn").href = data.urls.ballooned_pdf;
   if ($("#dlInspPdfBtn")) $("#dlInspPdfBtn").href = data.urls.pdf;
   if ($("#dlInspJsonBtn")) $("#dlInspJsonBtn").href = data.urls.json;
   if ($("#dlInspPrintableBtn") && data.urls.printable) $("#dlInspPrintableBtn").href = data.urls.printable;
   if ($("#dlInspPrintablePdfBtn") && data.urls.printable_pdf) $("#dlInspPrintablePdfBtn").href = data.urls.printable_pdf;
   if ($("#dlInspPrintablePdfStep2Btn") && data.urls.printable_pdf) $("#dlInspPrintablePdfStep2Btn").href = data.urls.printable_pdf;
+
+  const gateObj = data.export_gate || {};
+  const gateBadge = $("#inspGateBadge");
+  if (gateBadge) {
+    const canRel = Boolean(gateObj.can_release);
+    const unres = Number(gateObj.unresolved_count || 0);
+    gateBadge.textContent = canRel ? "RELEASED" : `DRAFT: ${unres} unreviewed`;
+    gateBadge.classList.toggle("ok", canRel);
+    gateBadge.classList.toggle("warn", !canRel);
+    if (data.applied_profile && data.applied_profile.name) {
+      gateBadge.title = `Profile: ${data.applied_profile.name}`;
+    }
+  }
+  const sheetBadge = $("#inspSheetCountBadge");
+  if (sheetBadge) {
+    const pCnt = Math.max(1, Number(data.page_count || 1));
+    sheetBadge.textContent = pCnt > 1 ? `Sheet 1 of ${pCnt}` : "Sheet 1 of 1";
+  }
+  if (typeof refreshInspProfilesDropdown === "function") refreshInspProfilesDropdown();
 
   const tb = data.title_block || {};
   const recalc = data.recalculation || {};
@@ -3876,6 +4069,25 @@ if ($("#inspImgCanvas")) {
         toast("Crop OCR add failed: " + (err.message || err), true);
       }
       setInspCanvasTool("select");
+    } else if (String(inspState.canvasTool || "").startsWith("region:")) {
+      const regionKey = String(inspState.canvasTool).slice("region:".length);
+      try {
+        const res = await fetch(`/api/inspection/projects/${state.project.id}/region-override`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ region: regionKey, bbox: sheetBbox }),
+        });
+        if (!res.ok) throw new Error(await res.text());
+        const data = await res.json();
+        inspState.data = data;
+        inspState.rows = (data.rows || []).map((r) => ({ ...r }));
+        inspState.imgBust = Date.now();
+        renderInspectionReview();
+        toast(`Updated ${regionKey.replace("_", " ")} region & re-ran extraction. Click 'Save as Profile' to reuse on future drawings!`);
+      } catch (err) {
+        toast("Region override failed: " + (err.message || err), true);
+      }
+      setInspCanvasTool("select");
     } else if (inspState.canvasTool === "move" && inspState.selectedRowId) {
       const idx = inspState.rows.findIndex((r) => r.id === inspState.selectedRowId);
       if (idx >= 0) {
@@ -3935,6 +4147,126 @@ if ($("#inspCanvasModeSeg")) {
   $("#inspCanvasModeSeg").onclick = (e) => {
     const btn = e.target.closest("button[data-tool]");
     if (btn) setInspCanvasTool(btn.dataset.tool);
+  };
+}
+
+let _inspProfilesLoaded = false;
+async function refreshInspProfilesDropdown(force = false) {
+  const sel = $("#inspProfileSelect");
+  if (!sel || (_inspProfilesLoaded && !force)) return;
+  try {
+    const res = await fetch("/api/inspection/profiles");
+    if (!res.ok) return;
+    const payload = await res.json();
+    const curVal = sel.value;
+    sel.innerHTML = `<option value="">Auto-detect layout</option>`;
+    for (const pr of (payload.profiles || [])) {
+      const opt = document.createElement("option");
+      opt.value = pr.id;
+      opt.textContent = `${pr.name}${pr.units ? ` (${pr.units})` : ""}`;
+      sel.appendChild(opt);
+    }
+    if (curVal && [...sel.options].some((o) => o.value === curVal)) sel.value = curVal;
+    _inspProfilesLoaded = true;
+  } catch { /* ignore profile fetch errors */ }
+}
+
+if ($("#inspProfileBar")) {
+  $("#inspProfileBar").addEventListener("click", (e) => {
+    const rb = e.target.closest("button[data-region-tool]");
+    if (rb) {
+      const rKey = rb.dataset.regionTool;
+      setInspCanvasTool(`region:${rKey}`);
+      toast(`Drag a rectangle around the ${rb.textContent.trim()} on the drawing.`);
+    }
+  });
+}
+if ($("#inspApplyProfileBtn")) {
+  $("#inspApplyProfileBtn").onclick = async () => {
+    const p = state.project;
+    const profId = $("#inspProfileSelect")?.value || "";
+    if (!p || !profId) {
+      toast("Select a saved company profile first.", true);
+      return;
+    }
+    try {
+      const res = await fetch(`/api/inspection/projects/${p.id}/apply-profile/${encodeURIComponent(profId)}`, { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      inspState.data = data;
+      inspState.rows = (data.rows || []).map((r) => ({ ...r }));
+      inspState.imgBust = Date.now();
+      renderInspectionReview();
+      toast("Applied company layout profile and re-ran extraction.");
+    } catch (err) {
+      toast("Failed to apply profile: " + (err.message || err), true);
+    }
+  };
+}
+if ($("#inspSaveProfileBtn")) {
+  $("#inspSaveProfileBtn").onclick = async () => {
+    const p = state.project;
+    if (!p) return;
+    const name = window.prompt("Enter a reusable Company / Template Profile name (e.g., Gates A2 Pulley, Supplier X ISO):");
+    if (!name || !name.trim()) return;
+    try {
+      const res = await fetch("/api/inspection/profiles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: name.trim(), project_id: p.id }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      await refreshInspProfilesDropdown(true);
+      toast(`Saved reusable profile '${name.trim()}' — ready for future drawings from this company!`);
+    } catch (err) {
+      toast("Failed to save profile: " + (err.message || err), true);
+    }
+  };
+}
+if ($("#inspSelVerifyBtn")) {
+  $("#inspSelVerifyBtn").onclick = async () => {
+    const p = state.project;
+    const r = inspState.selectedRowId ? inspState.rows.find((x) => x.id === inspState.selectedRowId) : null;
+    if (!p || !r) return;
+    try {
+      const res = await fetch(`/api/inspection/projects/${p.id}/items/${encodeURIComponent(r.id)}/verify`, { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      inspState.data = data;
+      inspState.rows = (data.rows || []).map((row) => ({ ...row }));
+      inspState.imgBust = Date.now();
+      renderInspectionReview();
+      toast(`Balloon #${r.balloon ?? "-"} marked Verified.`);
+    } catch (err) {
+      toast("Failed to verify balloon: " + (err.message || err), true);
+    }
+  };
+}
+if ($("#inspTargetedRecheckBtn")) {
+  $("#inspTargetedRecheckBtn").onclick = async () => {
+    const p = state.project;
+    if (!p) return;
+    const btn = $("#inspTargetedRecheckBtn");
+    btn.disabled = true;
+    try {
+      const res = await fetch(`/api/inspection/projects/${p.id}/targeted-recheck`, { method: "POST" });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      inspState.data = data;
+      inspState.rows = (data.rows || []).map((row) => ({ ...row }));
+      inspState.imgBust = Date.now();
+      renderInspectionReview();
+      const tr = data.targeted_recheck || {};
+      toast(
+        `Targeted recheck: ${tr.missing_recovered || 0} missing recovered, ` +
+        `${tr.duplicates_disambiguated || 0} duplicate(s) disambiguated, ` +
+        `${tr.missing_not_found || 0} not found.`
+      );
+    } catch (err) {
+      toast("Targeted recheck failed: " + (err.message || err), true);
+    } finally {
+      btn.disabled = false;
+    }
   };
 }
 window.addEventListener("resize", syncInspCanvasSize);
@@ -4356,6 +4688,8 @@ $("#histTbl").addEventListener("click", async (e) => {
   if (o) {
     const p = await api(`/projects/${o.dataset.open}`);
     state.lastGen = null;
+    insp3dState.projectId = null;
+    insp3dState.data = null;
     setProject(p);
     state.maxStep = 9;
     showLog(p);

@@ -28,6 +28,8 @@ from app.modules.drawing_to_3d import services
 from inspection.associate import associate_characteristics
 from inspection.build3d import build_solid_from_features
 from inspection.cad_program import write_parametric_program
+from inspection import drawto3d_balloon_assist
+from inspection import drawto3d_engine
 from inspection.detect import detect_items
 from inspection.features import extract_features
 from inspection.feedback import list_feedback_records, resolve_detection_class, save_correction
@@ -93,6 +95,43 @@ def _resolve_project_drawing_file(p: DrawingProject) -> Path:
         if cand.is_file() and cand.stat().st_size > 0:
             return cand
     raise HTTPException(status_code=404, detail="Drawing source image/PDF not found for project")
+
+
+def _resolve_drawto3d_drawing_file(p: DrawingProject) -> Path:
+    """Resolve the true source drawing file for DrawTo3D (supports PDF, DXF, PNG, JPG, TIF, BMP)."""
+    supported = {".pdf", ".dxf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+    folder = services.get_project_folder(p)
+    for cand in sorted(folder.glob("original.*")):
+        if cand.is_file() and cand.stat().st_size > 0 and cand.suffix.lower() in supported:
+            return cand
+    if p.original_file:
+        op = Path(p.original_file)
+        if op.is_file() and op.stat().st_size > 0 and op.suffix.lower() in supported:
+            return op
+    for name in ("dxf_render.png", "preview.png", "enhanced.png", "page_1.png", "annotated.png"):
+        cand = folder / name
+        if cand.is_file() and cand.stat().st_size > 0:
+            return cand
+    raise HTTPException(status_code=404, detail="Drawing source file not found for DrawTo3D conversion")
+
+
+def _project_drawto3d_settings(data: Optional[dict[str, Any]]) -> dict[str, Any]:
+    raw = (data or {}).get("drawto3d_settings")
+    if not isinstance(raw, dict):
+        raw = {}
+    vals = raw.get("values")
+    clean_vals: dict[str, float] = {}
+    if isinstance(vals, dict):
+        for k, v in vals.items():
+            try:
+                clean_vals[str(k)] = float(v)
+            except (TypeError, ValueError):
+                continue
+    return {
+        "material": str(raw.get("material") or "Standard"),
+        "values": clean_vals,
+        "manual_part": raw.get("manual_part") if isinstance(raw.get("manual_part"), dict) else None,
+    }
 
 
 _PROJECT_LOCKS_GUARD = threading.Lock()
@@ -170,6 +209,8 @@ def _render_and_save_reports(
                     out_path=tmp_pr,
                     title=str(p.drawing_name or pid),
                     settings=cur_cfg,
+                    tokens=state_data.get("tokens") or [],
+                    show_review_status=True,
                 )
                 _atomic_replace(tmp_pr, printable_path)
 
@@ -201,6 +242,34 @@ def _render_and_save_reports(
             )
             state_data["reports"] = rep
             state_data["report_error"] = None
+            try:
+                from inspection.as9102_export import export_as9102_excel, export_vector_ballooned_pdf
+
+                as9102_path = out_dir / "inspection_as9102.xlsx"
+                as_meta = export_as9102_excel(
+                    val_result,
+                    layout,
+                    out_path=as9102_path,
+                    drawing_name=p.drawing_name or pid,
+                    settings=_project_settings(state_data),
+                    sheet_count=int(drawing_info.get("page_count") or 1),
+                )
+                state_data["reports"]["as9102_xlsx_path"] = str(as9102_path)
+                state_data["export_gate"] = as_meta["export_gate"]
+
+                src_f = _resolve_project_drawing_file(p)
+                if gray is not None and src_f.is_file():
+                    bp_path = out_dir / "ballooned_vector.pdf"
+                    export_vector_ballooned_pdf(
+                        src_f,
+                        val_result,
+                        image_size=(gray.shape[1], gray.shape[0]),
+                        out_path=bp_path,
+                        mode="released" if as_meta["export_gate"]["can_release"] else "draft",
+                    )
+                    state_data["reports"]["ballooned_pdf_path"] = str(bp_path)
+            except Exception as _as_exc:
+                logger.debug("AS9102/vector PDF export skipped for %s: %s", pid, _as_exc)
         except Exception as exc:
             err_msg = f"{type(exc).__name__}: {exc}"
             logger.warning("Report generation failed for project %s: %s", pid, err_msg)
@@ -267,9 +336,38 @@ def _project_settings(data: dict[str, Any] | None) -> dict[str, str]:
     }
 
 
-_INSPECTION_PIPELINE_VERSION = 53
+_INSPECTION_PIPELINE_VERSION = 55
 _ROWS_SCHEMA_VERSION = 3
-_INSPECTION_BUILDER_VERSION = 22
+_INSPECTION_BUILDER_VERSION = 29
+
+
+def _load_drawto3d_settings_file(pid: str) -> dict[str, Any]:
+    path = _inspection_dir(pid) / "drawto3d_settings.json"
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return _project_drawto3d_settings({"drawto3d_settings": raw})
+        except Exception:
+            pass
+    return {"material": "Standard", "values": {}, "manual_part": None}
+
+
+def _save_drawto3d_settings_file(pid: str, **updates: Any) -> dict[str, Any]:
+    cur = _load_drawto3d_settings_file(pid)
+    for k, v in updates.items():
+        if v is not None:
+            cur[k] = v
+    _atomic_write_text(
+        _inspection_dir(pid) / "drawto3d_settings.json",
+        json.dumps(cur, indent=2, ensure_ascii=False, default=str),
+    )
+    return cur
+
+
+def _project_for_drawto3d(db: Session, pid: str, sess: dict | None = None) -> DrawingProject:
+    """Fetch project ownership only — DrawTo3D does NOT depend on Stage 1-5 inspection/OCR/BoC state."""
+    return _project_or_404(db, pid, sess=sess)
 
 
 def _ensure_project_inspection(db: Session, pid: str, *, force: bool = False, sess: dict | None = None) -> tuple[DrawingProject, dict[str, Any]]:
@@ -306,10 +404,21 @@ def _ensure_project_inspection(db: Session, pid: str, *, force: bool = False, se
                 pass
 
         src_file = _resolve_project_drawing_file(p)
-        pages = ingest_drawing(src_file, max_pages=1)
+        pages = ingest_drawing(src_file, max_pages=25)
         if not pages:
             raise HTTPException(status_code=500, detail="Failed to ingest drawing")
         pg = pages[0]
+        sheets_meta = [
+            {
+                "page": int(sp.page),
+                "width": int(sp.width),
+                "height": int(sp.height),
+                "page_kind": sp.page_kind,
+                "token_count": len(sp.tokens or []),
+                "ocr_engine": sp.ocr_engine,
+            }
+            for sp in pages
+        ]
         cv2.imwrite(str(out_dir / "sheet_gray.png"), pg.gray_image)
 
         # Also store clean color drawing copy when input is bitmap
@@ -387,6 +496,17 @@ def _ensure_project_inspection(db: Session, pid: str, *, force: bool = False, se
             project_id=pid,
             budget=budget,
         )
+        # Additive DrawTo3D precision cross-check (keeps GD&T, surface finish, notes & balloons intact).
+        try:
+            _src_for_xc = _resolve_drawto3d_drawing_file(p)
+            val, d23_xc = drawto3d_balloon_assist.cross_check_ballooning(
+                _src_for_xc,
+                val,
+                page_size=(pg.width, pg.height),
+            )
+        except Exception as _xc_exc:
+            logger.debug("DrawTo3D ballooning cross-check skipped for %s: %s", pid, _xc_exc)
+            d23_xc = {"ok": False, "skipped": True, "reason": str(_xc_exc)}
         for _it in val.get("all_items") or []:
             if not _it.get("original_value"):
                 _it["original_value"] = str(_it.get("raw_text") or _it.get("text") or "").strip()
@@ -409,10 +529,13 @@ def _ensure_project_inspection(db: Session, pid: str, *, force: bool = False, se
             "ocr_image_raw_callouts": int(pg.ocr_image_callout_count or 0),
             "width": pg.width,
             "height": pg.height,
+            "page_count": len(pages),
+            "sheets": sheets_meta,
             "yolo_status": det["yolo_status"],
             "completeness": det.get("completeness"),
             "image_clarity": pg.image_clarity,
             "verification": val.get("verification"),
+            "drawto3d_crosscheck": d23_xc,
             "ai_budget": budget.summary(),
         }
         state_data: dict[str, Any] = {
@@ -429,12 +552,30 @@ def _ensure_project_inspection(db: Session, pid: str, *, force: bool = False, se
         return p, state_data
 
 
+def _is_usable_drawto3d_cache(cached: Any) -> bool:
+    """Return True if a saved `stage6_to_8.json` is a valid DrawTo3D result ready to open from history."""
+    if not isinstance(cached, dict) or not isinstance(cached.get("build3d"), dict):
+        return False
+    is_d23 = cached.get("engine") == "drawto3d" or isinstance(cached.get("drawto3d"), dict)
+    if not is_d23:
+        return False
+    b3d = cached["build3d"]
+    if b3d.get("ok"):
+        glb = b3d.get("glb_path")
+        if glb and not Path(glb).is_file():
+            return False
+    return True
+
+
 def _load_cached_stage3d(pid: str) -> Optional[dict[str, Any]]:
     cache_p = _inspection_dir(pid) / "stage6_to_8.json"
     if not cache_p.is_file():
         return None
     try:
         cached = json.loads(cache_p.read_text(encoding="utf-8"))
+        # Always serve saved DrawTo3D history straight from disk — never force a re-run when opening from history.
+        if _is_usable_drawto3d_cache(cached):
+            return cached
         if (
             isinstance(cached, dict)
             and cached.get("build3d")
@@ -509,6 +650,8 @@ def _public_response(
             "image_clarity": clarity,
             "clarity_warning": clarity_warning,
             "verification": verification,
+            "drawto3d_prepass": di.get("drawto3d_prepass"),
+            "drawto3d_crosscheck": di.get("drawto3d_crosscheck") or val.get("drawto3d_crosscheck"),
         },
         "image_clarity": clarity,
         "clarity_warning": clarity_warning,
@@ -516,7 +659,14 @@ def _public_response(
         "hybrid_banner": hybrid_banner,
         "yolo_status": di.get("yolo_status") or val.get("yolo_status"),
         "missing_balloons": list(val.get("missing_balloons") or []),
+        "missing_tail_balloons": list(val.get("missing_tail_balloons") or []),
         "balloon_sequence_warnings": list(val.get("balloon_sequence_warnings") or []),
+        "handwritten_redlines": list(val.get("handwritten_redlines") or []),
+        "targeted_recheck": val.get("targeted_recheck"),
+        "export_gate": data.get("export_gate") or val.get("export_gate") or {},
+        "page_count": int(di.get("page_count") or 1),
+        "sheets": list(di.get("sheets") or []),
+        "applied_profile": layout.get("applied_profile"),
         "recalculation": reps.get("recalculation") or {},
         "assumptions": reps.get("assumptions") or [],
         "report_error": data.get("report_error"),
@@ -531,6 +681,8 @@ def _public_response(
             "printable_pdf": f"/api/inspection/projects/{pid}/download/printable_pdf?t={stamp}",
             "original": f"/api/inspection/projects/{pid}/download/original?t={stamp}",
             "xlsx": f"/api/inspection/projects/{pid}/download/xlsx?t={stamp}",
+            "as9102_xlsx": f"/api/inspection/projects/{pid}/download/as9102-xlsx?t={stamp}",
+            "ballooned_pdf": f"/api/inspection/projects/{pid}/download-ballooned-pdf?mode={'released' if (data.get('export_gate') or val.get('export_gate') or {}).get('can_release') else 'draft'}&t={stamp}",
             "pdf": f"/api/inspection/projects/{pid}/download/pdf?t={stamp}",
             "json": f"/api/inspection/projects/{pid}/download/json?t={stamp}",
         },
@@ -695,11 +847,6 @@ def _apply_inspection_settings(
                     out_dir / "inspection_state.json",
                     json.dumps(data, indent=2, ensure_ascii=False, default=str),
                 )
-            if (updated["value_mode"] != cur["value_mode"] or (assoc_changed and (out_dir / "stage6_to_8.json").is_file())):
-                try:
-                    _run_stage6_to_8(pid, p, data, db=db)
-                except Exception as exc:
-                    logger.warning("3D rebuild after settings update skipped for %s: %s", pid, exc)
         return p, data
 
 
@@ -1446,11 +1593,6 @@ def _update_inspection_report_locked(
     except Exception as exc:
         logger.debug("Universal feasibility sync after inspection review update skipped for %s: %s", pid, exc)
     stage3d: Optional[dict[str, Any]] = None
-    if body.rebuild_3d:
-        try:
-            stage3d = _run_stage6_to_8(pid, p, data, db=db)
-        except Exception as exc:
-            logger.warning("3D rebuild after table update skipped for %s: %s", pid, exc)
     return _public_response(pid, data, feedback_saved=fb_count, stage3d=stage3d)
 
 
@@ -1590,77 +1732,50 @@ def _characteristics_from_measurement_feasibility(
 def _run_stage6_to_8(
     pid: str,
     p: DrawingProject,
-    data: dict[str, Any],
+    data: Optional[dict[str, Any]] = None,
     *,
     feature_spec_override: dict[str, Any] | None = None,
     db: Optional[Session] = None,
+    values: Optional[dict[str, float]] = None,
+    material_name: Optional[str] = None,
+    remember_choices: bool = False,
+    manual_part: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
-    out_dir = _inspection_dir(pid)
-    sheet_path = out_dir / "sheet_gray.png"
-    gray = cv2.imread(str(sheet_path), cv2.IMREAD_GRAYSCALE) if sheet_path.is_file() else None
-    layout = data.get("layout") or {}
-    val = data.get("validated") or {}
-    tokens = data.get("tokens") or []
-    value_mode = _project_settings(data).get("value_mode", "nominal")
-
-    from app.gemini_client import DrawingBudgetTracker
-
-    budget = DrawingBudgetTracker(project_id=pid)
-    views_file = out_dir / "views.json"
-    views_res = analyze_views(val, layout=layout, gray=gray, tokens=tokens, out_path=views_file, project_id=pid, budget=budget)
-
+    """Run DrawTo3D top-to-bottom solely from the uploaded drawing file. Legacy 3D logic is disconnected."""
     if feature_spec_override is not None:
-        feat_spec = feature_spec_override
-    else:
-        mf_chars = _characteristics_from_measurement_feasibility(db, pid, val)
-        try:
-            src_drawing_path: Optional[Path] = _resolve_project_drawing_file(p)
-        except Exception:
-            src_drawing_path = None
-        feat_spec = extract_features(
-            views_res,
-            mf_chars,
-            layout=layout,
-            gray=gray,
-            value_mode=value_mode,
-            drawing_name=p.drawing_name,
-            source_path=src_drawing_path,
-            project_id=pid,
-            budget=budget,
+        raise HTTPException(
+            status_code=410,
+            detail="Legacy 3D feature builder is disconnected. Use DrawTo3D endpoints instead.",
         )
+    out_dir = _inspection_dir(pid)
+    d23_cfg = _load_drawto3d_settings_file(pid)
+    active_material = material_name if material_name is not None else d23_cfg["material"]
+    active_values = values if values is not None else (d23_cfg["values"] or None)
+    src_path = _resolve_drawto3d_drawing_file(p)
 
-    build_res = build_solid_from_features(feat_spec, out_dir=out_dir, stem="inspection_model")
-    model_spec = tree_to_feature_spec(build_res["feature_tree"]) if build_res.get("feature_tree") else feat_spec
-    cad_program = write_parametric_program(model_spec, out_dir)
-    val3d = validate_3d_model(
-        build_res,
-        feat_spec,
-        views_result=views_res,
-        layout=layout,
-        gray=gray,
-        out_dir=out_dir,
-        stem="inspection_model",
-        project_id=pid,
-        budget=budget,
-    )
-
-    stage3d = {
-        "builder_version": _INSPECTION_BUILDER_VERSION,
-        "views": views_res,
-        "feature_spec": feat_spec,
-        "build3d": build_res,
-        "cad_program": cad_program,
-        "validation3d": val3d,
-        "value_mode": value_mode,
-        "ai_budget": budget.summary(),
-        "updated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
-    }
+    if manual_part is not None:
+        stage3d = drawto3d_engine.build_manual_part(
+            src_path,
+            manual_part,
+            out_dir=out_dir,
+            stem="inspection_model",
+            material_name=active_material,
+        )
+    else:
+        stage3d = drawto3d_engine.convert_with_drawto3d(
+            src_path,
+            out_dir=out_dir,
+            stem="inspection_model",
+            values=active_values,
+            material_name=active_material,
+            remember_choices=remember_choices,
+        )
+    stage3d["builder_version"] = _INSPECTION_BUILDER_VERSION
+    stage3d["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
     _atomic_write_text(
         out_dir / "stage6_to_8.json",
         json.dumps(stage3d, indent=2, ensure_ascii=False, default=str),
     )
-    if db is not None:
-        _sync_rows_to_d3_project(db, p, data, stage3d)
     return stage3d
 
 
@@ -1668,72 +1783,359 @@ def _stage3d_response(pid: str, stage3d: dict[str, Any], feedback_saved: int = 0
     stamp = int(dt.datetime.now(dt.timezone.utc).timestamp() * 1000)
     return {
         "project_id": pid,
+        "engine": "drawto3d",
         "views": stage3d["views"],
         "feature_spec": stage3d["feature_spec"],
         "build3d": stage3d["build3d"],
         "cad_program": stage3d.get("cad_program", {}),
         "validation3d": stage3d["validation3d"],
+        "drawto3d": stage3d.get("drawto3d"),
         "feedback_saved": feedback_saved,
         "urls": {
-            "glb": f"/api/inspection/projects/{pid}/download/glb?t={stamp}",
-            "step": f"/api/inspection/projects/{pid}/download/step?t={stamp}",
-            "stl": f"/api/inspection/projects/{pid}/download/stl?t={stamp}",
-            "reprojection": f"/api/inspection/projects/{pid}/download/reprojection?t={stamp}",
+            "glb": f"/api/inspection/projects/{pid}/drawto3d/download/glb?t={stamp}",
+            "cutaway_glb": f"/api/inspection/projects/{pid}/drawto3d/download/cutaway-glb?t={stamp}",
+            "step": f"/api/inspection/projects/{pid}/drawto3d/download/step?t={stamp}",
+            "stl": f"/api/inspection/projects/{pid}/drawto3d/download/stl?t={stamp}",
+            "reprojection": f"/api/inspection/projects/{pid}/drawto3d/download/reprojection?t={stamp}",
+            "cutaway": f"/api/inspection/projects/{pid}/drawto3d/download/cutaway?t={stamp}",
+            "drawto3d_report": f"/api/inspection/projects/{pid}/drawto3d/download/drawto3d-report?t={stamp}",
+            "sheet_image": f"/api/inspection/projects/{pid}/drawto3d/sheet-image?t={stamp}",
             "views": f"/api/inspection/projects/{pid}/download/views?t={stamp}",
             "xlsx": f"/api/inspection/projects/{pid}/download/xlsx?t={stamp}",
             "pdf": f"/api/inspection/projects/{pid}/download/pdf?t={stamp}",
             "json": f"/api/inspection/projects/{pid}/download/json?t={stamp}",
-            "cad_source": f"/api/inspection/projects/{pid}/download/cad-source?t={stamp}",
-            "cad_params": f"/api/inspection/projects/{pid}/download/cad-params?t={stamp}",
-            "cad_features": f"/api/inspection/projects/{pid}/download/cad-features?t={stamp}",
         },
     }
+
+
+class Build3dRequestBody(BaseModel):
+    values: Optional[dict[str, float]] = None
+    material: Optional[str] = None
+    remember_choices: bool = False
+
+
+class DrawTo3DValidateValuesBody(BaseModel):
+    values: dict[str, Any] = Field(default_factory=dict)
+    last_key: Optional[str] = None
+
+
+class DrawTo3DManualBuildBody(BaseModel):
+    outside: list[dict[str, float]] = Field(default_factory=list)
+    inside: list[dict[str, float]] = Field(default_factory=list)
+    bore_offset: float = 0.0
+    cuts: list[dict[str, Any]] = Field(default_factory=list)
+    edges: dict[str, Any] = Field(default_factory=dict)
+    material: Optional[str] = None
+
+
+class DrawTo3DMaterialBody(BaseModel):
+    material: str = "Standard"
 
 
 @router.post("/projects/{pid}/build3d")
 def build_inspection_3d(
     pid: str,
     refresh: bool = False,
-    value_mode: Optional[str] = None,
+    material: Optional[str] = None,
+    body: Optional[Build3dRequestBody] = None,
     db: Session = Depends(get_db),
     request: Request = None,
 ) -> dict[str, Any]:
-    """Run Stages 6-8 (views -> features -> STEP/STL/GLB -> bounding-box/weight/re-projection validation)."""
+    """Run DrawTo3D top-to-bottom solely from the uploaded drawing file (zero system-input dependency)."""
     sess = _insp_session(request, db)
     _require_insp_step(sess, 2)
-    if value_mode is not None:
-        p, data = _apply_inspection_settings(db, pid, value_mode=value_mode, sess=sess)
-    else:
-        p, data = _ensure_project_inspection(db, pid, sess=sess)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    chosen_material = (body.material if body and body.material else None) or material
+    chosen_values = body.values if body and body.values is not None else None
+    remember_choices = bool(body.remember_choices) if body else False
+
+    if chosen_material is not None or chosen_values is not None:
+        with _project_lock(pid):
+            _save_drawto3d_settings_file(
+                pid,
+                material=chosen_material,
+                values=chosen_values,
+            )
+
     out_dir = _inspection_dir(pid)
     cache_p = out_dir / "stage6_to_8.json"
-    expected_mode = _project_settings(data).get("value_mode", "nominal")
-    if cache_p.is_file() and not refresh:
+    if cache_p.is_file() and not refresh and chosen_values is None and chosen_material is None:
         try:
             cached = json.loads(cache_p.read_text(encoding="utf-8"))
-            cached_mode = cached.get("value_mode") or (cached.get("feature_spec") or {}).get("value_mode") or "nominal"
-            if (
-                cached.get("build3d")
-                and cached_mode == expected_mode
-                and cached.get("builder_version") == _INSPECTION_BUILDER_VERSION
-            ):
-                return _stage3d_response(pid, cached)
+            if _is_usable_drawto3d_cache(cached):
+                resp = _stage3d_response(pid, cached)
+                resp["from_history"] = True
+                return resp
         except Exception:
             pass
-    stage3d = _run_stage6_to_8(pid, p, data, db=db)
+    try:
+        stage3d = _run_stage6_to_8(
+            pid,
+            p,
+            db=db,
+            values=chosen_values,
+            material_name=chosen_material,
+            remember_choices=remember_choices,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     out3d = _stage3d_response(pid, stage3d)
     record_activity(
         db=db,
         sess=sess,
         category="3D CAD",
-        action="INSPECTION_BUILD_3D",
+        action="DRAWTO3D_BUILD",
         project_id=pid,
         file_name=p.drawing_name,
-        status="success",
-        summary=f"Built Stage 6-8 3D CAD & validation for '{p.drawing_name}'",
-        details={"project_id": pid, "value_mode": expected_mode, "validation": (out3d.get("build3d") or {}).get("validation")},
+        status="success" if (out3d.get("build3d") or {}).get("ok") else "warning",
+        summary=f"Built DrawTo3D model for '{p.drawing_name}' ({(out3d.get('drawto3d') or {}).get('verdict', '-')})",
+        details={"project_id": pid, "engine": "drawto3d", "validation": (out3d.get("build3d") or {}).get("validation")},
     )
     return out3d
+
+
+@router.get("/projects/{pid}/drawto3d/materials")
+def get_drawto3d_materials(pid: str, db: Session = Depends(get_db), request: Request = None) -> dict[str, Any]:
+    """List DrawTo3D's 14 materials and the project's currently selected appearance."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    _project_for_drawto3d(db, pid, sess=sess)
+    return {
+        "project_id": pid,
+        "selected": _load_drawto3d_settings_file(pid)["material"],
+        "materials": drawto3d_engine.list_materials(),
+    }
+
+
+@router.get("/projects/{pid}/drawto3d/open-sizes")
+def get_drawto3d_open_sizes(pid: str, db: Session = Depends(get_db), request: Request = None) -> dict[str, Any]:
+    """Return DrawTo3D open tolerance sizes, limits, chain constraints, and remembered values."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    src = _resolve_drawto3d_drawing_file(p)
+    res = drawto3d_engine.get_open_sizes(src)
+    res["project_id"] = pid
+    res["saved_values"] = _load_drawto3d_settings_file(pid)["values"]
+    return res
+
+
+@router.post("/projects/{pid}/drawto3d/validate-values")
+def validate_drawto3d_values(
+    pid: str,
+    body: DrawTo3DValidateValuesBody,
+    db: Session = Depends(get_db),
+    request: Request = None,
+) -> dict[str, Any]:
+    """Check user-chosen open sizes against limits and tolerance chains via DrawTo3D `OpenSizes.fit`."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    src = _resolve_drawto3d_drawing_file(p)
+    try:
+        return drawto3d_engine.validate_open_sizes(src, body.values, last_key=body.last_key)
+    except Exception as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/projects/{pid}/drawto3d/manual-suggestion")
+def get_drawto3d_manual_suggestion(pid: str, db: Session = Depends(get_db), request: Request = None) -> dict[str, Any]:
+    """Suggest initial steps/holes/edges for DrawTo3D's manual part entry form."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    src = _resolve_drawto3d_drawing_file(p)
+    res = drawto3d_engine.suggest_manual_part(src)
+    res["project_id"] = pid
+    return res
+
+
+@router.post("/projects/{pid}/drawto3d/manual-build")
+def build_drawto3d_manual_part(
+    pid: str,
+    body: DrawTo3DManualBuildBody,
+    db: Session = Depends(get_db),
+    request: Request = None,
+) -> dict[str, Any]:
+    """Build a revolved/bored/cut part entered by hand via DrawTo3D `core.manual.build_by_hand`."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    payload = body.model_dump()
+    material_name = body.material or _load_drawto3d_settings_file(pid)["material"]
+    with _project_lock(pid):
+        _save_drawto3d_settings_file(pid, material=material_name, manual_part=payload)
+    try:
+        stage3d = _run_stage6_to_8(
+            pid,
+            p,
+            db=db,
+            material_name=material_name,
+            manual_part=payload,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return _stage3d_response(pid, stage3d)
+
+
+@router.post("/projects/{pid}/drawto3d/material")
+def set_drawto3d_material(
+    pid: str,
+    body: DrawTo3DMaterialBody,
+    db: Session = Depends(get_db),
+    request: Request = None,
+) -> dict[str, Any]:
+    """Set DrawTo3D appearance material and re-export colored STEP AP214 instantly (zero OCR/rebuild)."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    mat_name = body.material or "Standard"
+    with _project_lock(pid):
+        cfg = _save_drawto3d_settings_file(pid, material=mat_name)
+    out_dir = _inspection_dir(pid)
+    cached = _load_cached_stage3d(pid)
+    step_path = out_dir / "inspection_model.step"
+    if cached and (cached.get("build3d") or {}).get("ok") and step_path.is_file():
+        reexported = drawto3d_engine.reexport_step_with_material(step_path, mat_name)
+        if reexported:
+            cached.setdefault("drawto3d", {})["appearance"] = mat_name
+            _atomic_write_text(
+                out_dir / "stage6_to_8.json",
+                json.dumps(cached, indent=2, ensure_ascii=False, default=str),
+            )
+            return _stage3d_response(pid, cached)
+    manual_saved = cfg["manual_part"] if (cached and (cached.get("drawto3d") or {}).get("mode") == "manual") else None
+    stage3d = _run_stage6_to_8(
+        pid,
+        p,
+        db=db,
+        material_name=mat_name,
+        manual_part=manual_saved,
+    )
+    return _stage3d_response(pid, stage3d)
+
+
+@router.get("/projects/{pid}/drawto3d/face-info")
+def get_drawto3d_face_info(pid: str, db: Session = Depends(get_db), request: Request = None) -> dict[str, Any]:
+    """Return DrawTo3D per-face metadata linked to drawing dimensions."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    stage3d = _load_cached_stage3d(pid) or _run_stage6_to_8(pid, p, db=db)
+    d23 = stage3d.get("drawto3d") or {}
+    return {
+        "project_id": pid,
+        "face_info": d23.get("face_info") or [],
+        "annotations": d23.get("annotations"),
+        "dimension_use": d23.get("dimension_use") or [],
+    }
+
+
+@router.post("/projects/{pid}/drawto3d/crosscheck-balloons")
+def crosscheck_balloons_with_drawto3d(pid: str, db: Session = Depends(get_db), request: Request = None) -> dict[str, Any]:
+    """Run DrawTo3D precision cross-check on an existing project's ballooning characteristics."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p, data = _ensure_project_inspection(db, pid, sess=sess)
+    src = _resolve_drawto3d_drawing_file(p)
+    di = data.get("drawing_info") or {}
+    val = data.get("validated") or {}
+    page_size = (float(di.get("width") or 0.0), float(di.get("height") or 0.0))
+    val, d23_xc = drawto3d_balloon_assist.cross_check_ballooning(src, val, page_size=page_size)
+    data["validated"] = val
+    data.setdefault("drawing_info", {})["drawto3d_crosscheck"] = d23_xc
+    data = _render_and_save_reports(pid, p, data)
+    return _public_response(pid, data)
+
+
+@router.get("/projects/{pid}/drawto3d/text-overlay")
+def get_drawto3d_text_overlay(pid: str, db: Session = Depends(get_db), request: Request = None) -> FileResponse:
+    """Return PNG with every DrawTo3D-extracted text value written directly above its detected box."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    out_dir = _inspection_dir(pid)
+    overlay_p = out_dir / "drawto3d_text_overlay.png"
+    if not overlay_p.is_file():
+        src = _resolve_drawto3d_drawing_file(p)
+        sheet_p = out_dir / "sheet_gray.png"
+        if not sheet_p.is_file():
+            drawto3d_engine.render_sheet_png(src, sheet_p)
+        gray = cv2.imread(str(sheet_p), cv2.IMREAD_GRAYSCALE)
+        if gray is not None:
+            drawto3d_balloon_assist.prepass_override_tokens(
+                src,
+                [],
+                gray_image=gray,
+                page_size=(gray.shape[1], gray.shape[0]),
+                overlay_path=overlay_p,
+            )
+    if not overlay_p.is_file():
+        raise HTTPException(status_code=404, detail="DrawTo3D text overlay not available")
+    return FileResponse(overlay_p, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/projects/{pid}/drawto3d/sheet-image")
+def get_drawto3d_sheet_image(pid: str, db: Session = Depends(get_db), request: Request = None) -> FileResponse:
+    """Render the raw uploaded drawing sheet directly for DrawTo3D's PartDialog preview."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 2)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    src = _resolve_drawto3d_drawing_file(p)
+    out_png = _inspection_dir(pid) / "drawto3d_sheet_preview.png"
+    if not out_png.is_file() or out_png.stat().st_mtime < src.stat().st_mtime:
+        drawto3d_engine.render_sheet_png(src, out_png)
+    return FileResponse(out_png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/projects/{pid}/drawto3d/download/{kind}")
+def download_drawto3d_artifact(pid: str, kind: str, db: Session = Depends(get_db), request: Request = None) -> FileResponse:
+    """Download DrawTo3D artifacts directly without depending on Stage 1-5 inspection state."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    p = _project_for_drawto3d(db, pid, sess=sess)
+    out_dir = _inspection_dir(pid)
+    base_name = Path(p.drawing_name or pid).stem
+    mapping = {
+        "step": (out_dir / "inspection_model.step", f"{base_name}_model.step", "application/step"),
+        "stl": (out_dir / "inspection_model.stl", f"{base_name}_model.stl", "model/stl"),
+        "glb": (out_dir / "inspection_model.glb", f"{base_name}_model.glb", "model/gltf-binary"),
+        "cutaway-glb": (out_dir / "inspection_model_cutaway.glb", f"{base_name}_cutaway.glb", "model/gltf-binary"),
+        "cutaway": (out_dir / "inspection_model_cutaway.png", f"{base_name}_cutaway.png", "image/png"),
+        "drawto3d-report": (out_dir / "inspection_model_drawto3d_report.json", f"{base_name}_drawto3d_report.json", "application/json"),
+        "report": (out_dir / "inspection_model_drawto3d_report.json", f"{base_name}_drawto3d_report.json", "application/json"),
+        "reprojection": (out_dir / "inspection_model_reprojection_overlay.png", f"{base_name}_reprojection_overlay.png", "image/png"),
+    }
+    if kind not in mapping:
+        raise HTTPException(status_code=400, detail="Unsupported DrawTo3D download kind")
+    fpath, fname, media = mapping[kind]
+    if not fpath.is_file():
+        raise HTTPException(status_code=404, detail=f"DrawTo3D {kind} file not generated yet")
+    return FileResponse(fpath, filename=fname, media_type=media, headers={"Cache-Control": "no-store"})
+
+
+@router.post("/drawto3d/convert")
+async def standalone_drawto3d_convert(
+    file: UploadFile = File(...),
+    material: Optional[str] = None,
+) -> dict[str, Any]:
+    """Standalone DrawTo3D conversion straight from an uploaded file (no project/OCR/BoC dependency)."""
+    run_id = f"d23_{uuid.uuid4().hex[:12]}"
+    out_dir = _inspection_dir(run_id)
+    suffix = Path(file.filename or "drawing.pdf").suffix.lower() or ".pdf"
+    src_path = out_dir / f"original{suffix}"
+    raw = await file.read()
+    if not raw:
+        raise HTTPException(status_code=400, detail="Empty file uploaded")
+    src_path.write_bytes(raw)
+    stage3d = drawto3d_engine.convert_with_drawto3d(
+        src_path,
+        out_dir=out_dir,
+        stem="inspection_model",
+        material_name=material or "Standard",
+    )
+    stage3d["project_id"] = run_id
+    return stage3d
 
 
 class FeaturesUpdateBody(BaseModel):
@@ -1757,106 +2159,20 @@ def update_inspection_features(
     db: Session = Depends(get_db),
     request: Request = None,
 ) -> dict[str, Any]:
-    """Rebuild 3D CAD & re-validate from user-edited features, syncing reports and saving /feedback/."""
-    sess = _insp_session(request, db)
-    _require_insp_step(sess, 2)
-    p, data = _ensure_project_inspection(db, pid, sess=sess)
-    out_dir = _inspection_dir(pid)
-    color_sheet = out_dir / "sheet_color.png"
-    sheet_img = color_sheet if color_sheet.is_file() else (out_dir / "sheet_gray.png")
-    cache_p = out_dir / "stage6_to_8.json"
-    prev_3d = json.loads(cache_p.read_text(encoding="utf-8")) if cache_p.is_file() else _run_stage6_to_8(pid, p, data)
-    prev_spec = prev_3d.get("feature_spec") or {}
-    prev_feats = list(prev_spec.get("features") or [])
-
-    new_feats = list(body.features)
-    val = data.get("validated") or {}
-    all_chars = list(val.get("characteristics") or [])
-    chars_by_id = {c["id"]: c for c in all_chars if c.get("id")}
-    fb_count = 0
-
-    for idx_f, nf in enumerate(new_feats):
-        old_f = prev_feats[idx_f] if idx_f < len(prev_feats) else {}
-        changed_keys = [
-            k
-            for k in (
-                "diameter", "major_diameter", "pitch", "tap_drill_diameter",
-                "length", "width", "thickness", "depth", "size", "radius",
-                "across_flats", "start_diameter", "end_diameter",
-                "groove_diameter", "module", "teeth", "qty",
-            )
-            if nf.get(k) != old_f.get(k)
-        ]
-        if not changed_keys:
-            continue
-        dim_id = nf.get("source_dim_id") or old_f.get("source_dim_id")
-        src_item = chars_by_id.get(dim_id)
-        if body.save_feedback:
-            save_correction(
-                sheet_img,
-                action="edit",
-                corrected_values=nf,
-                old_values=old_f,
-                bbox=(src_item or {}).get("bbox") or [20, 20, 80, 24],
-                corrected_class=resolve_detection_class((src_item or {}).get("cls") or nf.get("type")),
-                old_class=(src_item or {}).get("cls"),
-                drawing_name=p.drawing_name or "",
-                project_id=pid,
-                feedback_dir=feedback_dir,
-            )
-            fb_count += 1
-        # Keep characteristic table/Excel/PDF synced with user's 3D feature edit
-        if src_item is not None:
-            parsed = dict(src_item.get("parsed") or {})
-            for primary_k in ("diameter", "length", "size", "radius", "depth"):
-                if nf.get(primary_k) is not None and primary_k in changed_keys:
-                    parsed["nominal"] = float(nf[primary_k])
-                    tp = float(parsed.get("tol_plus") or 0.0) if parsed.get("tol_plus") is not None else None
-                    tm = float(parsed.get("tol_minus") or 0.0) if parsed.get("tol_minus") is not None else None
-                    if tp is not None:
-                        parsed["max"] = float(nf[primary_k]) + tp
-                    if tm is not None:
-                        parsed["min"] = float(nf[primary_k]) - tm
-                    break
-            src_item["parsed"] = parsed
-            src_item["confidence"] = 1.0
-            src_item["needs_review"] = False
-
-    if fb_count > 0:
-        data["validated"] = validate_items(
-            val,
-            data.get("layout"),
-            tokens=data.get("tokens"),
-            completeness=(data.get("drawing_info") or {}).get("completeness"),
-        )
-        data = _render_and_save_reports(pid, p, data)
-
-    new_spec = {
-        "schema_version": "1.0",
-        "part_class": (body.part_class or prev_spec.get("part_class") or "PRISMATIC").upper(),
-        "unit": body.unit or prev_spec.get("unit") or "mm",
-        "part_classification": prev_spec.get("part_classification") or {},
-        "features": new_feats,
-        "build_warnings": [],
-    }
-    stage3d = _run_stage6_to_8(pid, p, data, feature_spec_override=new_spec)
-    return _stage3d_response(pid, stage3d, feedback_saved=fb_count)
+    """Disconnected: legacy 3D feature builder is disabled while DrawTo3D is active."""
+    raise HTTPException(
+        status_code=410,
+        detail="Legacy 3D feature builder is disconnected. Use DrawTo3D (/build3d or /drawto3d/manual-build).",
+    )
 
 
 @router.get("/projects/{pid}/feature-tree")
 def get_inspection_feature_tree(pid: str, db: Session = Depends(get_db), request: Request = None) -> dict[str, Any]:
-    """Return the stable, reviewable CAD feature tree and open questions."""
-    sess = _insp_session(request, db)
-    _require_insp_step(sess, 2)
-    p, data = _ensure_project_inspection(db, pid, sess=sess)
-    stage3d = _load_cached_stage3d(pid) or _run_stage6_to_8(pid, p, data, db=db)
-    build = stage3d.get("build3d") or {}
-    return {
-        "project_id": pid,
-        "feature_tree": build.get("feature_tree"),
-        "review_questions": build.get("review_questions") or [],
-        "build3d": build,
-    }
+    """Disconnected: legacy feature tree is disabled while DrawTo3D is active."""
+    raise HTTPException(
+        status_code=410,
+        detail="Legacy 3D feature tree is disconnected. Use DrawTo3D (/drawto3d/open-sizes and /drawto3d/face-info).",
+    )
 
 
 @router.post("/projects/{pid}/feature-tree/answers")
@@ -1866,18 +2182,11 @@ def answer_inspection_feature_tree(
     db: Session = Depends(get_db),
     request: Request = None,
 ) -> dict[str, Any]:
-    """Apply guided feature answers, rebuild deterministically, and revalidate."""
-    sess = _insp_session(request, db)
-    _require_insp_step(sess, 2)
-    p, data = _ensure_project_inspection(db, pid, sess=sess)
-    stage3d = _load_cached_stage3d(pid) or _run_stage6_to_8(pid, p, data, db=db)
-    old_tree = (stage3d.get("build3d") or {}).get("feature_tree")
-    if not isinstance(old_tree, dict):
-        raise HTTPException(status_code=409, detail="No feature tree is available for this drawing")
-    new_tree = apply_feature_answers(old_tree, body.answers)
-    rebuilt_spec = tree_to_feature_spec(new_tree)
-    rebuilt = _run_stage6_to_8(pid, p, data, feature_spec_override=rebuilt_spec, db=db)
-    return _stage3d_response(pid, rebuilt)
+    """Disconnected: legacy feature tree answers are disabled while DrawTo3D is active."""
+    raise HTTPException(
+        status_code=410,
+        detail="Legacy 3D feature tree is disconnected. Use DrawTo3D (/build3d with values).",
+    )
 
 
 @router.get("/projects/{pid}/download/{kind}")
@@ -1955,10 +2264,30 @@ def download_inspection_artifact(pid: str, kind: str, db: Session = Depends(get_
                 f"{base_name}_shopfloor_print.pdf",
                 "application/pdf",
             ),
+            "as9102-xlsx": (
+                out_dir / "inspection_as9102.xlsx",
+                f"{base_name}_AS9102_inspection.xlsx",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+            "ballooned-pdf": (
+                out_dir / "ballooned_vector.pdf",
+                f"{base_name}_ballooned.pdf",
+                "application/pdf",
+            ),
             "reprojection": (
                 out_dir / "inspection_model_reprojection_overlay.png",
                 f"{base_name}_reprojection_overlay.png",
                 "image/png",
+            ),
+            "cutaway": (
+                out_dir / "inspection_model_cutaway.png",
+                f"{base_name}_cutaway.png",
+                "image/png",
+            ),
+            "drawto3d-report": (
+                out_dir / "inspection_model_drawto3d_report.json",
+                f"{base_name}_drawto3d_report.json",
+                "application/json",
             ),
             "original": (
                 out_dir / "sheet_color.png" if (out_dir / "sheet_color.png").is_file() else (out_dir / "sheet_gray.png"),
@@ -1974,6 +2303,303 @@ def download_inspection_artifact(pid: str, kind: str, db: Session = Depends(get_
         if kind == "xlsx" and not zipfile.is_zipfile(fpath):
             raise HTTPException(status_code=503, detail="Inspection Excel report is unavailable or corrupted")
         return FileResponse(fpath, filename=fname, media_type=media, headers={"Cache-Control": "no-store"})
+
+
+class ProfileSaveBody(BaseModel):
+    name: str
+    notes: str = ""
+    project_id: Optional[str] = None
+    units: Optional[str] = None
+    general_tolerance_text: Optional[str] = None
+
+
+class RegionOverrideBody(BaseModel):
+    region: str  # title_block | revision_table | notes_area | legend
+    bbox: list[float]  # [x, y, w, h] in sheet image pixels
+
+
+@router.get("/profiles")
+def get_layout_profiles(request: Request = None, db: Session = Depends(get_db)) -> dict[str, Any]:
+    """List reusable per-company JSON drawing layout profiles (zero code per customer)."""
+    _ = (_insp_session(request, db), )
+    from inspection.template_profiles import list_profiles
+
+    return {"profiles": list_profiles()}
+
+
+@router.post("/profiles")
+def create_or_update_layout_profile(
+    body: ProfileSaveBody,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Save a company's layout regions, units, and general tolerance as a reusable JSON profile."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    from inspection.template_profiles import save_profile_from_layout
+
+    layout: dict[str, Any] = {}
+    img_sz = (1.0, 1.0)
+    settings: dict[str, Any] = {}
+    if body.project_id:
+        _, data = _ensure_project_inspection(db, body.project_id, sess=sess)
+        layout = dict(data.get("layout") or {})
+        di = data.get("drawing_info") or {}
+        ss = layout.get("sheet_size") or [di.get("width") or 1, di.get("height") or 1]
+        img_sz = (float(ss[0] or 1), float(ss[1] or 1))
+        settings = _project_settings(data)
+    if body.units or body.general_tolerance_text:
+        tb = dict(layout.get("title_block") or {})
+        md = dict(tb.get("metadata") or {})
+        if body.units:
+            md["units"] = body.units
+        if body.general_tolerance_text:
+            md["general_tolerance_text"] = body.general_tolerance_text
+        tb["metadata"] = md
+        layout["title_block"] = tb
+    try:
+        rec = save_profile_from_layout(body.name, layout, img_size=img_sz, settings=settings, notes=body.notes)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return {"profile": rec}
+
+
+@router.delete("/profiles/{profile_id}")
+def remove_layout_profile(profile_id: str, request: Request = None, db: Session = Depends(get_db)) -> dict[str, Any]:
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    from inspection.template_profiles import delete_profile
+
+    if not delete_profile(profile_id):
+        raise HTTPException(status_code=404, detail="Profile not found")
+    return {"ok": True, "deleted": profile_id}
+
+
+def _rerun_from_layout(pid: str, p: DrawingProject, data: dict[str, Any], new_layout: dict[str, Any]) -> dict[str, Any]:
+    """Re-run detection, association, validation, and report generation with user-defined layout regions."""
+    out_dir = _inspection_dir(pid)
+    gray_p = out_dir / "sheet_gray.png"
+    gray = cv2.imread(str(gray_p), cv2.IMREAD_GRAYSCALE) if gray_p.is_file() else None
+    if gray is None:
+        raise HTTPException(status_code=404, detail="Sheet image missing")
+    tokens = data.get("tokens") or []
+    cur_cfg = _project_settings(data)
+    di = data.get("drawing_info") or {}
+    det = detect_items(gray, tokens, [], new_layout, embedded_images=di.get("embedded_images") or [], project_id=pid)
+    assoc = associate_characteristics(
+        gray,
+        det["items"],
+        new_layout,
+        completeness=det.get("completeness"),
+        numbering_order=cur_cfg["numbering_order"],
+        unballooned_dimensions=cur_cfg["unballooned_dimensions"],
+        ignore_existing_balloons=(cur_cfg["balloon_mode"] == "fresh"),
+        page_kind=str(di.get("page_kind") or "RASTER"),
+        project_id=pid,
+    )
+    val = validate_items(assoc, new_layout, completeness=det.get("completeness"), tokens=tokens)
+    val = verify_and_recover_results(val, det["items"], tokens, new_layout, gray, image_clarity=di.get("image_clarity"), project_id=pid)
+    data["layout"] = new_layout
+    data["detected_items"] = det["items"]
+    data["validated"] = val
+    data.setdefault("drawing_info", {})["completeness"] = det.get("completeness")
+    data["drawing_info"]["verification"] = val.get("verification")
+    data["export_gate"] = val.get("export_gate")
+    return _render_and_save_reports(pid, p, data)
+
+
+@router.post("/projects/{pid}/region-override")
+def override_project_region(
+    pid: str,
+    body: RegionOverrideBody,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Manually set Title Block / Rev Table / Notes / Legend box for ANY unfamiliar drawing layout and re-run."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    from inspection.template_profiles import REGION_KEYS
+
+    rk = str(body.region or "").strip().lower()
+    if rk not in REGION_KEYS:
+        raise HTTPException(status_code=422, detail=f"region must be one of {list(REGION_KEYS)}")
+    if not body.bbox or len(body.bbox) < 4:
+        raise HTTPException(status_code=422, detail="bbox must be [x, y, w, h]")
+    labels = {
+        "title_block": "TITLE BLOCK",
+        "revision_table": "REVISION / APPROVAL TABLE",
+        "notes_area": "NOTES BLOCK",
+        "legend": "CHARACTERISTIC LEGEND",
+    }
+    with _project_lock(pid):
+        p, data = _ensure_project_inspection(db, pid, sess=sess)
+        new_layout = dict(data.get("layout") or {})
+        node = dict(new_layout.get(rk) or {})
+        node["bbox"] = [max(0, int(round(float(v)))) for v in body.bbox[:4]]
+        node["label"] = labels[rk]
+        node["source"] = "user_override"
+        new_layout[rk] = node
+        data = _rerun_from_layout(pid, p, data, new_layout)
+    return _public_response(pid, data)
+
+
+@router.post("/projects/{pid}/apply-profile/{profile_id}")
+def apply_layout_profile_to_project(
+    pid: str,
+    profile_id: str,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Apply a saved company JSON layout profile to this project and re-run ballooning."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    from inspection.template_profiles import apply_profile_to_layout, get_profile
+
+    prof = get_profile(profile_id)
+    if prof is None:
+        raise HTTPException(status_code=404, detail="Profile not found")
+    with _project_lock(pid):
+        p, data = _ensure_project_inspection(db, pid, sess=sess)
+        di = data.get("drawing_info") or {}
+        ss = (data.get("layout") or {}).get("sheet_size") or [di.get("width") or 1, di.get("height") or 1]
+        cur_cfg = _project_settings(data)
+        if prof.get("balloon_mode") in ("fresh", "preserve_existing"):
+            cur_cfg["balloon_mode"] = prof["balloon_mode"]
+        if prof.get("numbering_order") in ("reading", "clockwise", "top_down"):
+            cur_cfg["numbering_order"] = prof["numbering_order"]
+        data["settings"] = cur_cfg
+        new_layout = apply_profile_to_layout(data.get("layout"), prof, img_size=(float(ss[0] or 1), float(ss[1] or 1)))
+        data = _rerun_from_layout(pid, p, data, new_layout)
+    return _public_response(pid, data)
+
+
+@router.post("/projects/{pid}/items/{item_id}/verify")
+def mark_item_human_verified(
+    pid: str,
+    item_id: str,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Mark a flagged balloon/characteristic as human_verified and recompute the export gate."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    from inspection.sheet_zones import count_unresolved_critical_flags
+
+    with _project_lock(pid):
+        p, data = _ensure_project_inspection(db, pid, sess=sess)
+        val = data.get("validated") or {}
+        found = False
+        for bucket in ("characteristics", "reference_items", "datum_links", "notes", "all_items"):
+            for it in val.get(bucket) or []:
+                if it.get("id") == item_id:
+                    it["review_status"] = "human_verified"
+                    it["needs_review"] = False
+                    it["confidence"] = 1.0
+                    found = True
+        if not found:
+            raise HTTPException(status_code=404, detail=f"Item {item_id} not found")
+        gate = count_unresolved_critical_flags(val)
+        val["export_gate"] = gate
+        if isinstance(val.get("verification"), dict):
+            val["verification"]["export_gate"] = gate
+        data["validated"] = val
+        data["export_gate"] = gate
+        data = _render_and_save_reports(pid, p, data)
+    return _public_response(pid, data)
+
+
+# BEGIN OPTIONAL TARGETED_RECHECK ROUTE (removable)
+@router.post("/projects/{pid}/targeted-recheck")
+def run_project_targeted_recheck(
+    pid: str,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Run targeted post-table recheck ONLY for missing or duplicate balloon numbers."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    from inspection.sheet_zones import count_unresolved_critical_flags
+    from inspection.targeted_recheck import run_targeted_recheck
+
+    with _project_lock(pid):
+        p, data = _ensure_project_inspection(db, pid, sess=sess)
+        out_dir = _inspection_dir(pid)
+        gray_p = out_dir / "sheet_gray.png"
+        gray = cv2.imread(str(gray_p), cv2.IMREAD_GRAYSCALE) if gray_p.is_file() else None
+        val, summary = run_targeted_recheck(
+            data.get("validated") or {},
+            gray,
+            layout=data.get("layout"),
+            tokens=data.get("tokens") or [],
+        )
+        gate = count_unresolved_critical_flags(val)
+        val["export_gate"] = gate
+        if isinstance(val.get("verification"), dict):
+            val["verification"]["export_gate"] = gate
+        data["validated"] = val
+        data["export_gate"] = gate
+        data = _render_and_save_reports(pid, p, data)
+    resp = _public_response(pid, data)
+    resp["targeted_recheck"] = summary
+    return resp
+# END OPTIONAL TARGETED_RECHECK ROUTE
+
+
+@router.get("/projects/{pid}/export-gate")
+def get_export_gate(pid: str, db: Session = Depends(get_db), request: Request = None) -> dict[str, Any]:
+    """Return zero-guess export gate status (RELEASED vs DRAFT + unresolved blockers)."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    from inspection.sheet_zones import count_unresolved_critical_flags
+
+    with _project_lock(pid):
+        _, data = _ensure_project_inspection(db, pid, sess=sess)
+        return count_unresolved_critical_flags(data.get("validated"))
+
+
+@router.get("/projects/{pid}/download-ballooned-pdf")
+def download_gated_ballooned_pdf(
+    pid: str,
+    mode: str = "draft",
+    db: Session = Depends(get_db),
+    request: Request = None,
+) -> FileResponse:
+    """Download vector-overlay ballooned PDF with hard HTTP 409 gate on unapproved RELEASED exports."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    mode_c = str(mode or "draft").strip().lower()
+    if mode_c not in ("draft", "released", "clean"):
+        raise HTTPException(status_code=422, detail="mode must be 'draft', 'released', or 'clean'")
+    from inspection.as9102_export import export_vector_ballooned_pdf
+    from inspection.sheet_zones import count_unresolved_critical_flags
+
+    with _project_lock(pid):
+        p, data = _ensure_project_inspection(db, pid, sess=sess)
+        gate = count_unresolved_critical_flags(data.get("validated"))
+        if mode_c == "released" and not gate["can_release"]:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": f"Cannot export RELEASED PDF while {gate['unresolved_count']} unresolved review item(s)/redline(s) remain.",
+                    "export_gate": gate,
+                },
+            )
+        out_dir = _inspection_dir(pid)
+        sheet_path = out_dir / "sheet_gray.png"
+        gray = cv2.imread(str(sheet_path), cv2.IMREAD_GRAYSCALE) if sheet_path.is_file() else None
+        if gray is None:
+            raise HTTPException(status_code=404, detail="Sheet image missing")
+        src_f = _resolve_project_drawing_file(p)
+        target_pdf = out_dir / f"ballooned_vector_{mode_c}.pdf"
+        export_vector_ballooned_pdf(
+            src_f,
+            data["validated"],
+            image_size=(gray.shape[1], gray.shape[0]),
+            out_path=target_pdf,
+            mode=mode_c,
+        )
+        base_name = Path(p.drawing_name or pid).stem
+        return FileResponse(target_pdf, filename=f"{base_name}_ballooned_{mode_c}.pdf", media_type="application/pdf", headers={"Cache-Control": "no-store"})
 
 
 @router.get("/feedback")

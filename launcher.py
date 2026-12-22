@@ -245,7 +245,7 @@ class ServerManager:
         self._log("Server stopped.")
 
 
-def run_gui() -> int:
+def run_gui(auto_action: str | None = None) -> int:
     import tkinter as tk
     from tkinter import scrolledtext
 
@@ -480,6 +480,10 @@ def run_gui() -> int:
         status_label.configure(fg="#4ade80")
 
     win.after(100, pump_queue)
+    if auto_action == "open":
+        win.after(200, on_open)
+    elif auto_action == "update":
+        win.after(200, on_update)
     win.mainloop()
     return 0
 
@@ -513,6 +517,21 @@ def run_cli() -> int:
 
 def main() -> int:
     args = sys.argv[1:]
+    if "--auto-open" in args:
+        try:
+            import tkinter  # noqa: F401
+        except Exception:
+            args.append("--open")
+        else:
+            return run_gui(auto_action="open")
+    if "--auto-update" in args:
+        try:
+            import tkinter  # noqa: F401
+        except Exception:
+            args.append("--update")
+        else:
+            return run_gui(auto_action="update")
+
     if "--update" in args:
         ok, _restart, summary = perform_update(lambda m: print(m, flush=True))
         print(("\n[OK] " if ok else "\n[ERROR] ") + summary)

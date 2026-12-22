@@ -699,6 +699,32 @@ def _refine_revision_box_to_ruled_grid(
         if 0 <= left_v <= int(0.10 * gw_dense):
             gx0 = max(0, gx0 + left_v - 2)
 
+    # Recover narrow ZONE / REV columns immediately left of gx0 so codes like B1/C5/D2/G4/G9 never leak into views!
+    max_ext_l = int(0.14 * W)
+    search_x0 = max(0, gx0 - max_ext_l)
+    rev_left_rx = re.compile(r"^(?:ZONE|REV|ALL|[A-HJ]\d{1,2}|[8B]\d|WAS)$", re.I)
+    left_hits_xs: list[int] = []
+    for t in tokens:
+        tb = t.get("bbox")
+        if not isinstance(tb, (list, tuple)) or len(tb) < 4:
+            continue
+        tx, ty, tw, th = [int(v) for v in tb[:4]]
+        tcx, tcy = tx + tw // 2, ty + th // 2
+        if search_x0 <= tcx < gx0 and gy0 - 16 <= tcy <= gy1 + 16:
+            ts = str(t.get("text") or "").strip().upper()
+            if rev_left_rx.fullmatch(ts) or re.fullmatch(r"[A-HJ]\d\s+[A-HJ]\d", ts):
+                left_hits_xs.append(tx)
+    if len(left_hits_xs) >= 3:
+        # Also verify there is horizontal grid ink extending into this ZONE/REV strip (prevents stealing view balloons!)
+        strip_x0 = max(0, min(left_hits_xs) - 14)
+        strip_roi = gray[max(0, gy0) : min(H, gy1), strip_x0 : max(strip_x0 + 1, gx0)]
+        if strip_roi.size > 0:
+            _, strip_inv = cv2.threshold(strip_roi, 212, 255, cv2.THRESH_BINARY_INV)
+            sk = max(24, int(0.55 * (gx0 - strip_x0)))
+            sh_lines = cv2.morphologyEx(strip_inv, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (sk, 1)))
+            if int(np.sum(np.sum(sh_lines > 0, axis=1) >= sk)) >= 3:
+                gx0 = strip_x0
+
     return [int(gx0), int(gy0), max(1, int(gx1 - gx0)), max(1, int(gy1 - gy0))]
 
 
@@ -1649,6 +1675,12 @@ def _detect_notes_and_numbered_items(
         ny0 = max(0, notes_bbox[1] - 8)
         nx1 = min(W, notes_bbox[0] + notes_bbox[2] + 12)
         ny1 = min(H, notes_bbox[1] + notes_bbox[3] + 8)
+        # Mutual exclusion: notes_area must never swallow the title block below it
+        if title_block_box is not None and len(title_block_box) >= 4:
+            tbx, tby, tbw, tbh = [int(v) for v in title_block_box[:4]]
+            horiz_ov = min(nx1, tbx + tbw) - max(nx0, tbx)
+            if horiz_ov > 0.25 * max(1, nx1 - nx0) and ny0 < tby < ny1:
+                ny1 = max(ny0 + 24, tby - 2)
         notes_bbox = [int(nx0), int(ny0), max(1, int(nx1 - nx0)), max(1, int(ny1 - ny0))]
     raw_note_lines = [
         ln["text"] for ln in candidate_lines

@@ -61,6 +61,15 @@ _FLAG_PENALTIES: dict[str, float] = {
     "number_inferred_from_sequence": 0.10,
     "out_of_size_range": 0.35,
     "tolerance_exceeds_nominal": 0.35,
+    "fcf_border_digit_suspect": 0.35,
+    "angle_quote_confusion": 0.35,
+    "unit_mismatch_with_drawing": 0.25,
+    "view_label_hijack": 0.40,
+    "rev_table_leakage": 0.40,
+    "missing_balloon_tail": 0.20,
+    "ocr_channel_conflict": 0.25,
+    "timestamp_noise": 0.45,
+    "needs_manual_position": 0.10,
 }
 
 # Badge colors by balloon_source: existing (green), auto (blue), added (purple), not_ballooned (grey), needs_review (red)
@@ -304,24 +313,59 @@ def validate_items(
     bnum_counts = Counter(inspectable_bnums)
     size_stats = _compute_size_bounds_mm(items)
 
-    # Check printed balloon sequence gaps (e.g. 1, 2, 4, 5 -> "balloon 3 missing?")
+    # Compute dynamic border zone grid (A-F / 1-6) once per sheet without guessing
+    from inspection.sheet_zones import compute_zone_for_bbox, detect_zone_grid
+
+    _sheet_sz = (layout or {}).get("sheet_size") or [0, 0]
+    _sb = (layout or {}).get("sheet_border")
+    zone_grid = detect_zone_grid(
+        tokens or [],
+        _sb,
+        int(_sheet_sz[0] or 0) or (int(_sb[0] + _sb[2] + 60) if (_sb and len(_sb) >= 4) else 0),
+        int(_sheet_sz[1] or 0) or (int(_sb[1] + _sb[3] + 60) if (_sb and len(_sb) >= 4) else 0),
+    )
+    _tb_meta_global = ((layout or {}).get("title_block") or {}).get("metadata") or {}
+    _drawing_unit_global = str(_tb_meta_global.get("units") or "").strip().lower()
+    _rev_box_global = ((layout or {}).get("revision_table") or {}).get("bbox")
+    _view_label_rx = re.compile(r"^\s*(?:SECT[I1]ON|SEC\.?|DETAIL|KEY|MINOR\s+CHARACTERISTIC|TOOLING\s+CHARACTERISTIC)\b", re.I)
+    _rev_leak_rx = re.compile(r"^\s*(?:[Cc]\s*\d\s+[A-HJ]\s*\d|WAS\s+[+\-0-9]|ECR[\-~]?\d+|RCCL[\-~]?\d+)", re.I)
+    _timestamp_rx = re.compile(r"\b\d{1,2}:\d{2}:\d{2}\b|[+\-]\d{2}[':]\d{2}|[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}", re.I)
+
+    # Check printed balloon sequence gaps AND truncated tails against numbered notes
     missing_balloons: list[int] = list(items_or_assoc.get("missing_balloons") or []) if is_assoc_dict else []
-    if not missing_balloons:
-        existing_ints: set[int] = set()
-        for it in items:
-            if it.get("in_ignored_view"):
-                continue
-            bsrc = it.get("balloon_source")
-            if it.get("cls") != "balloon" and bsrc not in ("existing", None):
-                continue
-            for bc in (it.get("balloon_numbers") or [it.get("balloon_number")]):
-                b_int = _balloon_base_int(bc)
-                if b_int is not None:
-                    existing_ints.add(b_int)
-        if len(existing_ints) >= 2:
-            max_ex = max(existing_ints)
-            missing_balloons = [n for n in range(1, max_ex) if n not in existing_ints]
-    balloon_sequence_warnings = [f"balloon {n} missing?" for n in missing_balloons]
+    existing_ints: set[int] = set()
+    for it in items:
+        if it.get("in_ignored_view"):
+            continue
+        bsrc = it.get("balloon_source")
+        if it.get("cls") != "balloon" and bsrc not in ("existing", None):
+            continue
+        for bc in (it.get("balloon_numbers") or [it.get("balloon_number")]):
+            b_int = _balloon_base_int(bc)
+            if b_int is not None:
+                existing_ints.add(b_int)
+    if not missing_balloons and len(existing_ints) >= 2:
+        max_ex = max(existing_ints)
+        missing_balloons = [n for n in range(1, max_ex) if n not in existing_ints]
+    # Detect missing tail balloons when printed notes list exceeds highest detected balloon
+    missing_tail_balloons: list[int] = []
+    if existing_ints:
+        max_ex_b = max(existing_ints)
+        expected_max = max_ex_b
+        # Look for explicit "NOTE 22" / "DIM. 2 & 3" / "NOTES 21 & 22" references inside tokens & notes
+        for t in (tokens or []):
+            tx = str(t.get("text") or "")
+            for m_ref in re.finditer(r"\b(?:NOTES?|DIM\.?)\s+(\d{1,2})(?:\s*(?:&|AND)\s*(\d{1,2}))?", tx, re.I):
+                for g_i in (1, 2):
+                    if m_ref.group(g_i):
+                        v_ref = int(m_ref.group(g_i))
+                        if max_ex_b < v_ref <= max_ex_b + 8:
+                            expected_max = max(expected_max, v_ref)
+        if expected_max > max_ex_b:
+            missing_tail_balloons = [n for n in range(max_ex_b + 1, expected_max + 1) if n not in existing_ints]
+    balloon_sequence_warnings = [f"balloon {n} missing?" for n in missing_balloons] + [
+        f"balloon {n} missing (tail reference detected)?" for n in missing_tail_balloons
+    ]
 
     # Map each missing balloon number N to the next existing characteristic > N so the table row surfaces the gap alert
     gap_warnings_by_bnum: dict[int, list[str]] = {}
@@ -360,6 +404,34 @@ def validate_items(
             it["validation_messages"] = msgs
             continue
 
+        # Attach exact zone + sheet number when not yet set
+        if not it.get("zone") and zone_grid.get("detected"):
+            z_val = compute_zone_for_bbox(it.get("bbox"), zone_grid)
+            if z_val:
+                it["zone"] = z_val
+        if not it.get("sheet"):
+            it["sheet"] = int(it.get("page") or 1)
+
+        # Zero-guess guards against view-label hijacking & revision-table leakage
+        raw_item_txt = str(it.get("original_value") or it.get("raw_text") or it.get("text") or "").strip()
+        if cls != "balloon" and cls != "note":
+            if _view_label_rx.match(raw_item_txt):
+                _add_flag("view_label_hijack", f"Item text '{raw_item_txt[:32]}' looks like a view/legend label, not a measurable characteristic")
+            if _timestamp_rx.search(raw_item_txt):
+                _add_flag("timestamp_noise", f"Item '{raw_item_txt[:32]}' looks like a digital signature timestamp or email, not a drawing dimension")
+            if _rev_leak_rx.match(raw_item_txt) or (
+                _rev_box_global
+                and isinstance(it.get("bbox"), (list, tuple))
+                and len(it["bbox"]) >= 4
+                and _pt_in_bbox(
+                    float(it["bbox"][0]) + float(it["bbox"][2]) * 0.5,
+                    float(it["bbox"][1]) + float(it["bbox"][3]) * 0.5,
+                    _rev_box_global,
+                    pad=2.0,
+                )
+            ):
+                _add_flag("rev_table_leakage", f"Item '{raw_item_txt[:32]}' appears to originate inside the Revision History table")
+
         is_ref = bool(parsed.get("is_reference") or parsed.get("kind") == "REFERENCE")
         is_missed_cand = "possible_missed_callout" in flags or "possible missed callout" in str(parsed.get("note") or "").lower()
 
@@ -397,6 +469,25 @@ def validate_items(
             tight_msg = _check_very_tight(parsed, is_angle=(cls == "angle_dim"))
             if tight_msg:
                 _add_flag("very_tight", tight_msg)
+
+            # 4a. Zero-guess unit/angle-confusion guards (catches '2X 7.0"' -> inches in a metric drawing!)
+            it_unit = str(parsed.get("unit") or "").strip().lower()
+            if cls == "linear_dim" and re.search(r'\d\s*["″]\s*$', raw_item_txt) and _drawing_unit_global == "mm":
+                _add_flag(
+                    "angle_quote_confusion",
+                    f"Callout '{raw_item_txt}' ends with '\"' (possible OCR misread of '°' degree symbol inside mm drawing)",
+                )
+            elif (
+                cls in ("linear_dim", "diameter_dim", "radius_dim")
+                and _drawing_unit_global == "mm"
+                and it_unit in ("in", "inch", "inches")
+                and not parsed.get("alt_value")
+                and not ("(" in raw_item_txt or "[" in raw_item_txt)
+            ):
+                _add_flag(
+                    "unit_mismatch_with_drawing",
+                    f"Unit '{it_unit}' disagrees with title-block primary unit 'mm' (no dual-unit brackets detected)",
+                )
 
             # 7. Value wildly outside drawing size range
             if nom is not None and float(nom) > 0.0 and cls in _SIZE_RANGE_CLASSES:
@@ -445,6 +536,30 @@ def validate_items(
             g_note = str(parsed.get("note") or "").lower()
             if char_name == "unknown" or "symbol not recognised" in g_note:
                 _add_flag("unrecognised_gdt_symbol", "GD&T symbol not recognised")
+
+            # 5b2. Zero-guess FCF border-digit corruption guard (catches '10.131A' from '|0.13|A', NOT valid '0.011 B'!)
+            if re.search(r"(?:^|[\s\u2300-\u23FF\u2190-\u21FF])[1Il|\]]0\.\d+1?[A-Za-z]?$", raw_item_txt) or re.search(
+                r"\|0\.\d+1\||0\.\d{4,}[A-Z]\b", raw_item_txt.replace(" ", "")
+            ):
+                _add_flag(
+                    "fcf_border_digit_suspect",
+                    f"GD&T frame text '{raw_item_txt}' may include FCF divider border lines misread as '1' or ']' — verify crop manually",
+                )
+            elif g_val is not None and float(g_val) >= 5.0 and char_name in (
+                "circular_runout",
+                "total_runout",
+                "runout",
+                "flatness",
+                "straightness",
+                "circularity",
+                "cylindricity",
+                "perpendicularity",
+                "parallelism",
+            ):
+                _add_flag(
+                    "fcf_border_digit_suspect",
+                    f"GD&T '{char_name}' tolerance {g_val:g} is unusually large (>= 5.0) — possible border/decimal misread",
+                )
 
         # 5c. Dual-unit cross-check when alt_value is attached
         if cls in _DIM_CLASSES or cls == "gdt_frame":
@@ -526,6 +641,8 @@ def validate_items(
             "flag_counts": dict(flag_summary),
             "size_range_mm": size_stats,
             "missing_balloons": missing_balloons,
+            "missing_tail_balloons": missing_tail_balloons,
+            "zone_grid_detected": bool(zone_grid.get("detected")),
             "balloon_sequence_warnings": balloon_sequence_warnings,
             "overall_confidence": overall_conf,
             "overall_confidence_pct": overall_conf_pct,
@@ -534,6 +651,8 @@ def validate_items(
             summary_dict["completeness"] = comp_info
             out["completeness"] = comp_info
         out["missing_balloons"] = missing_balloons
+        out["missing_tail_balloons"] = missing_tail_balloons
+        out["zone_grid"] = zone_grid
         out["balloon_sequence_warnings"] = balloon_sequence_warnings
         out["validation_summary"] = summary_dict
         return out
@@ -541,6 +660,8 @@ def validate_items(
     res_out: dict[str, Any] = {
         "items": items,
         "missing_balloons": missing_balloons,
+        "missing_tail_balloons": missing_tail_balloons,
+        "zone_grid": zone_grid,
         "balloon_sequence_warnings": balloon_sequence_warnings,
         "validation_summary": {
             "total_items": len(items),
@@ -548,6 +669,8 @@ def validate_items(
             "flag_counts": dict(flag_summary),
             "size_range_mm": size_stats,
             "missing_balloons": missing_balloons,
+            "missing_tail_balloons": missing_tail_balloons,
+            "zone_grid_detected": bool(zone_grid.get("detected")),
             "balloon_sequence_warnings": balloon_sequence_warnings,
             "overall_confidence": overall_conf,
             "overall_confidence_pct": overall_conf_pct,
@@ -1015,6 +1138,8 @@ def render_printable_balloon_sheet(
     *,
     title: str | None = None,
     settings: dict[str, Any] | None = None,
+    tokens: Sequence[dict[str, Any]] | None = None,
+    show_review_status: bool = True,
 ) -> Path | Image.Image:
     """Render an uncluttered shop-floor printable balloon sheet without overlapping debug labels."""
     if not isinstance(image, Image.Image):
@@ -1133,18 +1258,46 @@ def render_printable_balloon_sheet(
     char_cnt = 0
     note_ref_cnt = 0
 
-    # For pre-ballooned drawings (preserve_existing), keep Print Sheet clean like the original drawing
+    # For pre-ballooned drawings (preserve_existing): show subtle green/amber/red status halos when show_review_status=True
+    # so flagged errors are never silently hidden on exported review PDFs!
     is_pre_ballooned_clean = (
         isinstance(items_or_result, dict)
         and bool(items_or_result.get("has_existing_balloons"))
         and str(cfg.get("balloon_mode") or "preserve_existing").strip().lower() != "fresh"
         and not cfg.get("_force_color_printable")
+        and not show_review_status
+    )
+    pre_ballooned_status_overlay = (
+        isinstance(items_or_result, dict)
+        and bool(items_or_result.get("has_existing_balloons"))
+        and str(cfg.get("balloon_mode") or "preserve_existing").strip().lower() != "fresh"
+        and not cfg.get("_force_color_printable")
+        and show_review_status
     )
 
     # Sort top-to-bottom, left-to-right for deterministic badge placement
     ordered = sorted(zip(drawable, item_boxes), key=lambda pair: (pair[1][1], pair[1][0]))
 
-    for it, (x0, y0, x1, y1) in ordered:
+    # Build R-tree obstacle list: all item boxes + excluded regions + OCR/vector text tokens
+    obstacle_boxes: list[tuple[int, int, int, int]] = list(item_boxes)
+    if layout:
+        for ex_k in ("title_block", "revision_table", "legend"):
+            ex_bb = (layout.get(ex_k) or {}).get("bbox")
+            if ex_bb and len(ex_bb) >= 4:
+                ex_x, ex_y, ex_w, ex_h = [int(v) for v in ex_bb[:4]]
+                obstacle_boxes.append((ex_x, ex_y, ex_x + ex_w, ex_y + ex_h))
+    for tk in (tokens or []):
+        tbb = tk.get("bbox")
+        if isinstance(tbb, (list, tuple)) and len(tbb) >= 4:
+            tx, ty, tw, th = [int(v) for v in tbb[:4]]
+            obstacle_boxes.append((max(0, tx - 3), max(0, ty - 3), min(w - 1, tx + tw + 3), min(h - 1, ty + th + 3)))
+
+    # Collect requests for the collision-free solver (Mode 1 auto-placed / newly added badges)
+    layout_requests: list[dict[str, Any]] = []
+    draw_specs: list[dict[str, Any]] = []
+    locked_existing_boxes: list[tuple[int, int, int, int]] = []
+
+    for idx_ord, (it, (x0, y0, x1, y1)) in enumerate(ordered):
         cls = str(it.get("cls") or "")
         parsed = it.get("parsed") or {}
         is_ref = bool(parsed.get("is_reference") or parsed.get("kind") == "REFERENCE")
@@ -1160,15 +1313,26 @@ def render_printable_balloon_sheet(
         hard_rev = bool(
             flags_it & {
                 "gdt_symbol_unverified",
+                "unrecognised_gdt_symbol",
+                "fcf_border_digit_suspect",
+                "unit_mismatch_with_drawing",
+                "angle_quote_confusion",
                 "dual_unit_mismatch",
                 "tolerance_gt_nominal",
+                "tolerance_exceeds_nominal",
+                "invalid_limits",
+                "non_positive_nominal",
                 "number_inferred_from_sequence",
                 "missing_balloon",
+                "missing_balloon_tail",
+                "rev_table_leakage",
+                "view_label_hijack",
+                "ocr_channel_conflict",
                 "ocr_low_conf",
                 "duplicate_balloon",
             }
         ) or float(it.get("confidence", 0.9) or 0.9) < 0.70
-        needs_rev = bool(it.get("needs_review")) and hard_rev
+        needs_rev = bool(it.get("needs_review")) and (hard_rev or pre_ballooned_status_overlay)
         if is_note_or_datum or is_ref:
             note_ref_cnt += 1
             col = c_ref
@@ -1183,13 +1347,15 @@ def render_printable_balloon_sheet(
             lw = box_lw
         if needs_rev and cfg.get("review_color"):
             col = c_rev
+        elif pre_ballooned_status_overlay and not is_note_or_datum and not is_ref:
+            col = (22, 163, 74)  # Emerald verified halo on pre-ballooned review prints
         it_col_ovr = it.get("balloon_color") or parsed.get("balloon_color")
         if it_col_ovr:
             col = _parse_hex_rgb(it_col_ovr, col)
 
-        # 1. Draw clean, unobstructed highlight box around the exact CAD callout (outline only for crisp printing)
-        box_alpha = 235 if balloon_style == "solid" else 175
-        box_w = lw if balloon_style == "solid" else max(1, lw - 1)
+        # 1. Draw clean, unobstructed highlight box around the exact CAD callout
+        box_alpha = 235 if balloon_style == "solid" else (195 if needs_rev else 150)
+        box_w = lw if (balloon_style == "solid" or needs_rev) else max(1, lw - 1)
         d.rectangle([x0, y0, x1, y1], fill=None, outline=col + (box_alpha,), width=box_w)
 
         cls_tag = str(parsed.get("classification") or it.get("classification") or "").strip().upper()
@@ -1204,13 +1370,13 @@ def render_printable_balloon_sheet(
         has_existing_b = bool(items_or_result.get("has_existing_balloons")) if isinstance(items_or_result, dict) else False
         bb_pill = it.get("balloon_bbox")
         if balloon_style != "solid" and isinstance(bb_pill, (list, tuple)) and len(bb_pill) >= 4:
-            # Highlight the existing printed pill in-place with soft outer glow — zero text obstruction
             _draw_pill_glow(d, bb_pill, col, lw=box_lw, is_crit=use_endcaps)
+            px_e, py_e, pw_e, ph_e = [int(v) for v in bb_pill[:4]]
+            locked_existing_boxes.append((px_e, py_e, px_e + pw_e, py_e + ph_e))
             continue
         if has_existing_b and is_note_or_datum:
             continue
 
-        # Determine printable balloon label
         bnums = it.get("balloon_numbers")
         if isinstance(bnums, list) and len(bnums) > 1:
             bnum_txt = ",".join(str(v) for v in bnums[:3])
@@ -1227,75 +1393,71 @@ def render_printable_balloon_sheet(
         cap_r = pill_h // 2
         min_pill_w = int(round(pill_h * (2.35 if use_endcaps else 1.72)))
         pill_w = max(min_pill_w, tw + (2 * cap_r + 16 if use_endcaps else cap_r + 16))
-        rad = cap_r
+        req_key = str(it.get("id") or f"b_{idx_ord}")
+        pref_bb = it.get("placed_balloon_bbox")
+        layout_requests.append(
+            {
+                "key": req_key,
+                "target_box": (x0, y0, x1, y1),
+                "pill_w": pill_w,
+                "pill_h": pill_h,
+                "preferred_box": tuple(int(v) for v in pref_bb[:4]) if (isinstance(pref_bb, (list, tuple)) and len(pref_bb) >= 4) else None,
+                "locked": bool(it.get("balloon_locked") and pref_bb),
+            }
+        )
+        draw_specs.append(
+            {
+                "key": req_key,
+                "bnum_txt": bnum_txt,
+                "tb": tb,
+                "tw": tw,
+                "th": th,
+                "pill_w": pill_w,
+                "pill_h": pill_h,
+                "cap_r": cap_r,
+                "col": col,
+                "is_crit": is_crit,
+                "use_endcaps": use_endcaps,
+            }
+        )
 
-        bcx_box = (x0 + x1) // 2
-        bcy_box = (y0 + y1) // 2
-        gap = max(8, badge_r // 2 + 2)
+    # Solve ALL badge positions globally with R-tree + Hungarian channels + 2-opt crossing minimization
+    from inspection.balloon_layout import solve_collision_free_layout
 
-        # 2. Collision-free badge placement outside all item boxes and previously placed badges
-        candidate_centers: list[tuple[int, int]] = []
-        for mult in (1, 2, 3, 4, 5, 6):
-            g = gap * mult
-            candidate_centers.extend([
-                (x0 - g - pill_w // 2, bcy_box),
-                (x0 - pill_w // 3, y0 - g - pill_h // 2),
-                (x1 + g + pill_w // 2, bcy_box),
-                (x1 + pill_w // 3, y0 - g - pill_h // 2),
-                (bcx_box, y0 - g - pill_h // 2),
-                (x0 - pill_w // 3, y1 + g + pill_h // 2),
-                (x1 + pill_w // 3, y1 + g + pill_h // 2),
-                (bcx_box, y1 + g + pill_h // 2),
-                (x0 - g - pill_w // 2, y0 + pill_h // 2),
-                (x1 + g + pill_w // 2, y0 + pill_h // 2),
-                (x0 - g - pill_w // 2, y1 - pill_h // 2),
-                (x1 + g + pill_w // 2, y1 - pill_h // 2),
-            ])
+    view_bbs = [v.get("bbox") for v in ((layout or {}).get("views") or []) if isinstance(v, dict) and v.get("bbox")]
+    gray_arr = np.array(base_im.convert("L"))
+    placements, _layout_stats = solve_collision_free_layout(
+        layout_requests,
+        width=w,
+        height=h,
+        header_h=header_h,
+        obstacle_boxes=obstacle_boxes,
+        locked_boxes=locked_existing_boxes,
+        ink_gray=gray_arr,
+        view_bboxes=view_bbs,
+    )
 
-        chosen_box: tuple[int, int, int, int] | None = None
-        fallback_box: tuple[int, int, int, int] | None = None
-        for cx_c, cy_c in candidate_centers:
-            px0 = max(4, min(w - pill_w - 4, int(cx_c - pill_w // 2)))
-            py0 = max(header_h + 4, min(h - pill_h - 4, int(cy_c - pill_h // 2)))
-            cbox = (px0, py0, px0 + pill_w, py0 + pill_h)
-            if fallback_box is None:
-                fallback_box = cbox
-            hits_badge = any(_boxes_overlap(cbox, pb, margin=3) for pb in placed_badges)
-            hits_item = any(_boxes_overlap(cbox, ib, margin=2) for ib in item_boxes)
-            if not hits_badge and not hits_item:
-                chosen_box = cbox
-                break
-        if chosen_box is None:
-            # First fallback: still strictly avoid covering item text boxes even if touching another badge edge
-            for cx_c, cy_c in candidate_centers:
-                px0 = max(4, min(w - pill_w - 4, int(cx_c - pill_w // 2)))
-                py0 = max(header_h + 4, min(h - pill_h - 4, int(cy_c - pill_h // 2)))
-                cbox = (px0, py0, px0 + pill_w, py0 + pill_h)
-                if not any(_boxes_overlap(cbox, ib, margin=1) for ib in item_boxes) and not any(
-                    _boxes_overlap(cbox, pb, margin=0) for pb in placed_badges
-                ):
-                    chosen_box = cbox
-                    break
-        if chosen_box is None:
-            # Last resort: avoid badge-on-badge stacking near box whitespace
-            for cx_c, cy_c in candidate_centers:
-                px0 = max(4, min(w - pill_w - 4, int(cx_c - pill_w // 2)))
-                py0 = max(header_h + 4, min(h - pill_h - 4, int(cy_c - pill_h // 2)))
-                cbox = (px0, py0, px0 + pill_w, py0 + pill_h)
-                if not any(_boxes_overlap(cbox, pb, margin=2) for pb in placed_badges):
-                    chosen_box = cbox
-                    break
-        if chosen_box is None:
-            chosen_box = fallback_box or (max(4, x0 - pill_w - 4), y0, max(4, x0 - pill_w - 4) + pill_w, y0 + pill_h)
-
+    for sp in draw_specs:
+        pl = placements.get(sp["key"])
+        if pl is None:
+            continue
+        chosen_box = pl["box"]
+        anchor_x, anchor_y = pl["anchor"]
         placed_badges.append(chosen_box)
         px0, py0, px1, py1 = chosen_box
         p_cx = (px0 + px1) // 2
         p_cy = (py0 + py1) // 2
+        col = sp["col"]
+        bnum_txt = sp["bnum_txt"]
+        tb = sp["tb"]
+        tw, th = sp["tw"], sp["th"]
+        pill_h = sp["pill_h"]
+        cap_r = sp["cap_r"]
+        rad = cap_r
+        is_crit = sp["is_crit"]
+        use_endcaps = sp["use_endcaps"]
 
         # 3. Short crisp connector line from badge edge to box edge
-        anchor_x = max(x0, min(x1, p_cx))
-        anchor_y = max(y0, min(y1, p_cy))
         d.line([(p_cx, p_cy), (anchor_x, anchor_y)], fill=col + (210,), width=max(1, box_lw))
 
         # 4. Crisp high-contrast numbered badge: clean white-center outline ring for outline_glow/in_place_only, solid for solid
@@ -1334,8 +1496,11 @@ def render_printable_balloon_sheet(
 
     # 5. Clean Top Shop-Floor Header Strip (above drawing canvas, zero overlap on sheet border)
     is_unclear = isinstance(clarity, dict) and not clarity.get("is_clear", True)
-    hdr_bg = (185, 28, 28, 255) if is_unclear else (248, 250, 252, 255)
-    hdr_fg = (255, 255, 255, 255) if is_unclear else (15, 23, 42, 255)
+    gate_info = items_or_result.get("export_gate") if isinstance(items_or_result, dict) else None
+    is_draft = isinstance(gate_info, dict) and not gate_info.get("can_release", True)
+    draft_prefix = f"DRAFT ({gate_info.get('unresolved_count', '?')} UNREVIEWED) | " if is_draft else ""
+    hdr_bg = (185, 28, 28, 255) if is_unclear else ((127, 29, 29, 255) if is_draft else (248, 250, 252, 255))
+    hdr_fg = (255, 255, 255, 255) if (is_unclear or is_draft) else (15, 23, 42, 255)
     d.rectangle([0, 0, w, header_h], fill=hdr_bg)
     d.line([(0, header_h - 1), (w, header_h - 1)], fill=(148, 163, 184, 255), width=2)
 
@@ -1343,10 +1508,10 @@ def render_printable_balloon_sheet(
     verif_ok = isinstance(verif, dict) and verif.get("two_step_verified")
     clarity_prefix = "UPLOAD A CLEAR IMAGE (blurry/low-res) | " if is_unclear else ""
     verif_str = " | 2-Step Verified" if verif_ok else ""
-    hdr_txt = f"{clarity_prefix}SHOP-FLOOR PRINT | {base_title} | Characteristics: {char_cnt} | Ref/Notes: {note_ref_cnt}{verif_str}"
+    hdr_txt = f"{draft_prefix}{clarity_prefix}SHOP-FLOOR PRINT | {base_title} | Characteristics: {char_cnt} | Ref/Notes: {note_ref_cnt}{verif_str}"
     d.text((14, max(6, (header_h - 18) // 2)), hdr_txt, fill=hdr_fg, font=font_hdr)
 
-    leg_txt = "[Blue Box + #] Inspected   [Slate Box + #] Ref/Note   [Double Ring] KEY/SC/CC"
+    leg_txt = "[Green] OK   [Red] Review   [Slate] Ref/Note   [Double Ring] KEY/SC/CC"
     ltb = d.textbbox((0, 0), leg_txt, font=font_leg)
     lw_t = ltb[2] - ltb[0]
     if w - lw_t - 18 > max(320, int(w * 0.55)):
@@ -1509,9 +1674,208 @@ def verify_and_recover_results(
 
     # Resolve drawing unit and general tolerance table from layout / title block
     tb = (layout or {}).get("title_block") or {}
-    tb_units = str(tb.get("units") or "").strip().lower()
+    tb_units = str((tb.get("metadata") or {}).get("units") or tb.get("units") or "").strip().lower()
     inferred_unit = "in" if tb_units in ("in", "inch", "inches") else ("mm" if tb_units in ("mm", "millimeter", "millimeters") else default_unit)
     gt_lookup = _extract_general_tolerance_lookup(layout, tokens)
+    # Zero-cost OCR fallback when title-block decimal tolerances ('±1', '±0.5', '±0.25', '±2°') are vector-stroked!
+    gt_incomplete = (
+        gt_lookup is None
+        or (not gt_lookup.iso_class and len(gt_lookup.place_tolerances or {}) < 3)
+    )
+    if gt_incomplete and gray is not None and getattr(gray, "size", 0) > 0:
+        try:
+            from inspection.general_tol_ocr import recover_general_tolerance_from_image
+            from inspection.parser import GeneralToleranceLookup
+
+            rec_gt = recover_general_tolerance_from_image(gray, layout, tokens)
+            if rec_gt:
+                merged_places: dict[int, float] = dict(gt_lookup.place_tolerances if gt_lookup else {})
+                for k_s, v_f in (rec_gt.get("place_tolerances") or {}).items():
+                    merged_places[int(k_s)] = float(v_f)
+                ang_t = rec_gt.get("angular_tolerance")
+                if ang_t is None and gt_lookup is not None:
+                    ang_t = gt_lookup.angular_tolerance
+                raw_gt_txt = str(rec_gt.get("raw_text") or (gt_lookup.raw_text if gt_lookup else ""))
+                gt_lookup = GeneralToleranceLookup(
+                    standard=str(rec_gt.get("standard") or "Decimal Place General Tolerance"),
+                    iso_class=gt_lookup.iso_class if gt_lookup else None,
+                    place_tolerances=merged_places,
+                    angular_tolerance=float(ang_t) if ang_t is not None else None,
+                    raw_text=raw_gt_txt,
+                )
+                if isinstance(layout, dict):
+                    tb_d = layout.setdefault("title_block", {})
+                    tb_m = tb_d.setdefault("metadata", {})
+                    tb_m["general_tolerance"] = {
+                        "standard": gt_lookup.standard,
+                        "iso_class": gt_lookup.iso_class,
+                        "place_tolerances": {str(k): v for k, v in merged_places.items()},
+                        "angular_tolerance": gt_lookup.angular_tolerance,
+                        "raw_text": raw_gt_txt,
+                        "source": rec_gt.get("source"),
+                    }
+                    tb_m["general_tolerance_text"] = raw_gt_txt
+                    tb_m["general_tolerance_status"] = "applied"
+                recovered["actions"].append(f"Recovered general tolerance from title-block OCR: {raw_gt_txt}")
+        except Exception as _gt_exc:
+            logger.debug("General tolerance OCR recovery skipped: %s", _gt_exc)
+
+    # Fix inverted multiplier prefix ('Ø2X 70.0' -> '2X Ø70.0') before re-parsing/merging
+    for c_fix in chars:
+        t_orig = str(c_fix.get("text") or "").strip()
+        m_inv = re.fullmatch(r"[Øø⌀]\s*(\d+\s*[xX×])\s*(\d+(?:\.\d+)?(?:\s*[±+\-].*)?)", t_orig)
+        if m_inv:
+            fixed_t = f"{m_inv.group(1).upper()} Ø{m_inv.group(2)}"
+            re_inv = parse_dimension(fixed_t, default_unit=inferred_unit, general_tolerance=gt_lookup)
+            if re_inv is not None:
+                c_fix["text"] = fixed_t
+                c_fix["parsed"] = re_inv
+                c_fix["cls"] = "diameter_dim"
+                recovered["actions"].append(f"Normalized '{t_orig}' -> '{fixed_t}'")
+
+    # Pass A0: Merge vertically stacked limit-form pairs (e.g. '32.61' over '32.35', 'Ø75.25' over '74.75',
+    # '2X 8.43' over '8.17', '2X R0.75' over '0.25', '4X R1.75' over '1.25', '2X Ø70.0' over '69.5',
+    # '41.0°' over '39.0°', '21.0°' over '19.0°')
+    def _is_plain_limit_half(item_x: dict[str, Any], allow_prefix: bool = False) -> tuple[float, int, str, bool] | None:
+        if item_x.get("in_ignored_view") or item_x.get("cls") not in ("linear_dim", "diameter_dim", "radius_dim", "angle_dim"):
+            return None
+        px = item_x.get("parsed") or {}
+        if px.get("is_reference") or px.get("kind") == "REFERENCE":
+            return None
+        if px.get("limit_form") or str(px.get("note") or "").lower().startswith("limit form"):
+            return None
+        # Allow missing tol OR general-tolerance-assumed tol (no explicit ± on the line itself!)
+        tx_raw = str(item_x.get("original_value") or item_x.get("text") or "").strip()
+        if any(s in tx_raw for s in ("±", "+", "/", '"')):
+            return None
+        if allow_prefix:
+            m_lim = re.fullmatch(r"(?:(\d+)\s*[xX×]\s*)?([Øø⌀R])?\s*(\d+\.\d+|\d+)\s*(°)?\s*", tx_raw)
+            if not m_lim:
+                return None
+            qty_x = int(m_lim.group(1) or 1)
+            sym_x = str(m_lim.group(2) or "")
+            if sym_x in ("ø", "⌀"):
+                sym_x = "Ø"
+            val_s = m_lim.group(3)
+            is_deg_x = bool(m_lim.group(4)) or item_x.get("cls") == "angle_dim"
+        else:
+            if any(s in tx_raw for s in ("x", "X", "×")):
+                return None
+            m_lim = re.fullmatch(r"([Øø⌀R])?\s*(\d+\.\d+|\d+)\s*(°)?\s*", tx_raw)
+            if not m_lim:
+                return None
+            qty_x = 1
+            sym_x = str(m_lim.group(1) or "")
+            if sym_x in ("ø", "⌀"):
+                sym_x = "Ø"
+            val_s = m_lim.group(2)
+            is_deg_x = bool(m_lim.group(3)) or item_x.get("cls") == "angle_dim"
+        try:
+            v_f = float(val_s)
+            return (v_f, qty_x, sym_x, is_deg_x) if v_f > 0 else None
+        except ValueError:
+            return None
+
+    limit_drop_ids: set[str] = set()
+    for i_u in range(len(chars)):
+        top = chars[i_u]
+        if top.get("id") in limit_drop_ids:
+            continue
+        top_info = _is_plain_limit_half(top, allow_prefix=True)
+        if top_info is None:
+            continue
+        vt, top_qty, top_sym, top_deg = top_info
+        bb_t = top.get("bbox")
+        if not isinstance(bb_t, (list, tuple)) or len(bb_t) < 4:
+            continue
+        tx0, ty0, tw, th = [float(v) for v in bb_t[:4]]
+        best_j = None
+        best_dy = float("inf")
+        for j_l in range(len(chars)):
+            if j_l == i_u or chars[j_l].get("id") in limit_drop_ids:
+                continue
+            bot = chars[j_l]
+            bot_info = _is_plain_limit_half(bot, allow_prefix=(top_qty == 1))
+            if bot_info is None:
+                continue
+            vb, bot_qty, bot_sym, bot_deg = bot_info
+            if abs(vt - vb) <= 1e-6:
+                continue
+            if top_deg != bot_deg:
+                continue
+            # Small radii (e.g. R0.75/0.25, R0.50/0.20, R1.75/1.25) and angles (41/39, 21/19, 25/15) legitimately exceed 15% spread
+            is_rad_pair = (top_sym == "R" or bot_sym == "R" or top.get("cls") == "radius_dim" or bot.get("cls") == "radius_dim")
+            max_rel_diff = 0.72 if is_rad_pair else (0.45 if top_deg else 0.15)
+            if abs(vt - vb) > max_rel_diff * max(vt, vb):
+                continue
+            if top_qty > 1 and bot_qty > 1 and top_qty != bot_qty:
+                continue
+            bb_b = bot.get("bbox")
+            if not isinstance(bb_b, (list, tuple)) or len(bb_b) < 4:
+                continue
+            bx0, by0, bw, bh = [float(v) for v in bb_b[:4]]
+            ov_x = min(tx0 + tw, bx0 + bw) - max(tx0, bx0)
+            if ov_x < 0.45 * min(tw, bw):
+                continue
+            dy = by0 - ty0
+            if 0.25 * min(th, bh) <= dy <= 1.35 * max(th, bh) and dy < best_dy:
+                best_dy = dy
+                best_j = j_l
+        if best_j is None:
+            continue
+        bot = chars[best_j]
+        bot_info = _is_plain_limit_half(bot, allow_prefix=(top_qty == 1))
+        assert bot_info is not None
+        vb, bot_qty, bot_sym, bot_deg = bot_info
+        hi, lo = (vt, vb) if vt > vb else (vb, vt)
+        mid = round(0.5 * (hi + lo), 6)
+        half_tol = round(0.5 * (hi - lo), 6)
+        eff_qty = top_qty if top_qty > 1 else bot_qty
+        is_ang = top_deg or bot_deg
+        is_rad = (not is_ang) and (top_sym == "R" or bot_sym == "R" or top.get("cls") == "radius_dim" or bot.get("cls") == "radius_dim")
+        is_dia = (not is_ang) and (not is_rad) and (top_sym == "Ø" or bot_sym == "Ø" or top.get("cls") == "diameter_dim" or bot.get("cls") == "diameter_dim")
+        sym = "R" if is_rad else ("Ø" if is_dia else "")
+        deg_suf = "°" if is_ang else ""
+        qty_prefix = f"{eff_qty}X " if eff_qty > 1 else ""
+        merged_txt = f"{qty_prefix}{sym}{lo:g}-{hi:g}{deg_suf}"
+        bb_b = bot["bbox"]
+        nx0 = int(round(min(tx0, float(bb_b[0]))))
+        ny0 = int(round(min(ty0, float(bb_b[1]))))
+        nx1 = int(round(max(tx0 + tw, float(bb_b[0]) + float(bb_b[2]))))
+        ny1 = int(round(max(ty0 + th, float(bb_b[1]) + float(bb_b[3]))))
+        top["cls"] = "angle_dim" if is_ang else ("radius_dim" if is_rad else ("diameter_dim" if is_dia else "linear_dim"))
+        top["text"] = merged_txt
+        top["original_value"] = merged_txt
+        top["bbox"] = [nx0, ny0, max(1, nx1 - nx0), max(1, ny1 - ny0)]
+        top["parsed"] = {
+            **dict(top.get("parsed") or {}),
+            "qty": eff_qty,
+            "type": "angle" if is_ang else ("radius" if is_rad else ("diameter" if is_dia else "linear")),
+            "nominal": mid,
+            "tol_plus": half_tol,
+            "tol_minus": half_tol,
+            "min": round(lo, 6),
+            "max": round(hi, 6),
+            "unit": "deg" if is_ang else str((top.get("parsed") or {}).get("unit") or inferred_unit),
+            "limit_form": True,
+            "tolerance_source": "limit_form",
+            "note": f"limit form {lo:g}/{hi:g}",
+        }
+        # Inherit existing balloon ownership from bottom half if top half lacked one
+        if top.get("balloon_number") is None and bot.get("balloon_number") is not None:
+            top["balloon_number"] = bot["balloon_number"]
+            top["balloon_numbers"] = list(bot.get("balloon_numbers") or [bot["balloon_number"]])
+            top["balloon_source"] = bot.get("balloon_source")
+            top["balloon_bbox"] = bot.get("balloon_bbox")
+        top["validation_flags"] = [
+            f for f in (top.get("validation_flags") or [])
+            if f not in ("tolerance_missing", "tolerance_exceeds_nominal", "ocr_channel_conflict")
+        ]
+        limit_drop_ids.add(str(bot.get("id")))
+        recovered["split_tolerances_merged"] += 1
+        recovered["actions"].append(f"Merged stacked limit pair -> {merged_txt}")
+    if limit_drop_ids:
+        chars = [c for c in chars if str(c.get("id")) not in limit_drop_ids]
 
     # Pass A: Merge ink-bridged split tolerances (e.g. "31" + [± ink] + "0.2" -> "31 ± 0.2")
     bare_tol_re = re.compile(r"^(?:\d+(?:\.\d+)?|\.\d+)$")
@@ -1714,6 +2078,21 @@ def verify_and_recover_results(
                 rcx, rcy = rx + rw_b / 2.0, ry + rh_b / 2.0
                 dy = abs(rcy - bcy)
                 gap_r = max(rx - (bx + bw_b), bx - (rx + rw_b))
+                # Never promote a tall vertical parenthesized reference dimension across a gap without horizontal leader ink
+                is_tall_vert_r = rh_b > max(2.2 * bh_b, 1.4 * rw_b)
+                if is_tall_vert_r and gap_r > 14.0 and not _has_horiz_leader_ink(rb):
+                    continue
+                # Never promote across another balloon sitting between b and r
+                span_x0 = min(bx + bw_b, rx + rw_b) if gap_r > 0 else min(bx, rx)
+                span_x1 = max(bx, rx) if gap_r > 0 else max(bx + bw_b, rx + rw_b)
+                if any(
+                    ob is not b
+                    and isinstance(ob.get("bbox"), (list, tuple)) and len(ob["bbox"]) >= 4
+                    and (span_x0 - 4.0) <= (float(ob["bbox"][0]) + float(ob["bbox"][2]) / 2.0) <= (span_x1 + 4.0)
+                    and abs((float(ob["bbox"][1]) + float(ob["bbox"][3]) / 2.0) - bcy) <= max(28.0, 1.8 * bh_b)
+                    for ob in balloons
+                ):
+                    continue
                 max_r_dir = max(180.0, 4.5 * bw_b)
                 if dy <= max(22.0, 0.90 * max(bh_b, rh_b)) and (
                     -10.0 <= gap_r <= max_r_dir or (max_r_dir < gap_r <= 560.0 and _has_horiz_leader_ink(rb))
@@ -1738,6 +2117,10 @@ def verify_and_recover_results(
                     if not (str(bb_item.get("linked_to_id") or "") == bt_id and str(bb_item.get("balloon_source") or "") in ("auto", "added"))
                 ]
             best_target["balloon_number"] = b.get("balloon_number")
+            if not best_target.get("balloon_numbers"):
+                best_target["balloon_numbers"] = [b.get("balloon_number")]
+            if not best_target.get("balloon_bbox") and b.get("bbox"):
+                best_target["balloon_bbox"] = list(b["bbox"])
             best_target["balloon_source"] = b.get("balloon_source") or "existing"
             best_target["association_method"] = "step2_recovery"
             best_target["include_in_report"] = True
@@ -1921,19 +2304,30 @@ def verify_and_recover_results(
             recovered["units_backfilled"] += 1
         unit_c = str(p.get("unit") or inferred_unit)
         nom = p.get("nominal")
+        p_note_l = str(p.get("note") or "").lower()
+        is_gen_tol_only = "general tolerance" in p_note_l or str(p.get("tolerance_source") or "") == "general_tol_table"
+        needs_gt_apply = (
+            (p.get("tol_plus") is None and p.get("tol_minus") is None)
+            or (is_gen_tol_only and not p.get("limit_form"))
+        )
         if (
             gt_lookup is not None
             and nom is not None
-            and p.get("tol_plus") is None
-            and p.get("tol_minus") is None
+            and needs_gt_apply
             and kind in ("DIMENSION", "LINEAR", "DIAMETER", "RADIUS", "CHAMFER", "ANGLE")
             and not p.get("is_reference")
         ):
             re_p = parse_dimension(str(c.get("text") or ""), default_unit=unit_c, general_tolerance=gt_lookup)
-            if re_p.get("tol_plus") is not None or re_p.get("tol_minus") is not None:
-                p.update(re_p)
-                recovered["general_tolerances_applied"] += 1
-                c["validation_flags"] = [f for f in (c.get("validation_flags") or []) if f != "tolerance_missing"]
+            old_tp, old_tm = p.get("tol_plus"), p.get("tol_minus")
+            if re_p is not None and (re_p.get("tol_plus") is not None or re_p.get("tol_minus") is not None):
+                if (old_tp is None and old_tm is None) or (re_p.get("tol_plus") != old_tp or re_p.get("tol_minus") != old_tm):
+                    p.update(re_p)
+                    p["tolerance_source"] = "general_tol_table"
+                    recovered["general_tolerances_applied"] += 1
+                    c["validation_flags"] = [
+                        f for f in (c.get("validation_flags") or [])
+                        if f not in ("tolerance_missing", "tolerance_exceeds_nominal")
+                    ]
         if nom is not None and p.get("tol_plus") is not None and p.get("tol_minus") is not None:
             if p.get("min") is None:
                 p["min"] = round(float(nom) - float(p["tol_minus"]), 6)
@@ -1997,6 +2391,38 @@ def verify_and_recover_results(
     else:
         updated_val = dict(validated_result)
 
+    # Zero-cost free handwritten-redline detection, dual-channel crop verification & export gate
+    from inspection.free_ocr_crosscheck import verify_flagged_crops_free
+    from inspection.sheet_zones import count_unresolved_critical_flags, detect_handwritten_redlines
+
+    if gray is not None and getattr(gray, "size", 0) > 0:
+        try:
+            updated_val["handwritten_redlines"] = detect_handwritten_redlines(gray, layout=layout, tokens=tokens)
+        except Exception as _rl_exc:
+            logger.debug("Handwritten redline check skipped: %s", _rl_exc)
+            updated_val.setdefault("handwritten_redlines", [])
+        try:
+            verify_flagged_crops_free(updated_val, gray, max_crops=12, allow_easyocr=False)
+        except Exception as _fc_exc:
+            logger.debug("Free crop cross-check skipped: %s", _fc_exc)
+        # BEGIN OPTIONAL TARGETED_RECHECK (disable via NANVI_TARGETED_RECHECK=0 or remove block)
+        try:
+            from inspection import targeted_recheck
+
+            if targeted_recheck.is_enabled():
+                updated_val, _tr_sum = targeted_recheck.run_targeted_recheck(
+                    updated_val,
+                    gray,
+                    layout=layout,
+                    tokens=tokens,
+                )
+        except Exception as _tr_exc:
+            logger.debug("Targeted balloon recheck skipped: %s", _tr_exc)
+        # END OPTIONAL TARGETED_RECHECK
+
+    export_gate = count_unresolved_critical_flags(updated_val)
+    updated_val["export_gate"] = export_gate
+
     step2_counts = _count_verification_stats(updated_val)
     clarity_info = dict(image_clarity or {"is_clear": True, "quality": "clear", "message": ""})
     updated_val["image_clarity"] = clarity_info
@@ -2008,9 +2434,11 @@ def verify_and_recover_results(
         "step2_counts": step2_counts,
         "remaining_missing": {
             "missing_balloons": list(updated_val.get("missing_balloons") or []),
+            "missing_tail_balloons": list(updated_val.get("missing_tail_balloons") or []),
             "unlinked_balloons": step2_counts["unlinked_balloons"],
             "missing_tolerances": max(0, step2_counts["characteristics"] - step2_counts["with_tolerance"]),
         },
+        "export_gate": export_gate,
     }
     return updated_val
 

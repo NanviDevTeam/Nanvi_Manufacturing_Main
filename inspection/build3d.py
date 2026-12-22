@@ -22,6 +22,7 @@ import types
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
+from .geometry2d import clean_polygon_points, validate_hole_positions_in_profile
 from .reconstruction import build_feature_tree, build_review_questions
 from .patterns import hole_pattern_positions
 from .model_patterns import build_pattern_workplane
@@ -422,6 +423,52 @@ def _make_tapped_hole_cutters_cadquery(
     return tools
 
 
+def _build_revolved_from_segments_cadquery(
+    cq: Any,
+    segments: Sequence[dict[str, Any]],
+    scale: float,
+) -> Any:
+    """Revolve an exact closed half-profile with analytic line & ``threePointArc`` segments.
+
+    Inspired by DrawTo3D's ``core/builders/revolved.py``: each segment has
+    ``kind`` (``"line"`` or ``"arc"``), ``start: [z, r]``, ``end: [z, r]``, and
+    optional ``mid: [z, r]`` for exact torus/fillet arc geometry.
+    """
+    if len(segments) < 3:
+        raise ValueError("A revolved profile needs at least three segments.")
+    norm_segs: list[dict[str, Any]] = []
+    for k, s in enumerate(segments):
+        kind = str(s.get("kind") or "line").lower()
+        st = (float(s["start"][0]) * scale, float(s["start"][1]) * scale)
+        en = (float(s["end"][0]) * scale, float(s["end"][1]) * scale)
+        mid_raw = s.get("mid")
+        mid = (float(mid_raw[0]) * scale, float(mid_raw[1]) * scale) if mid_raw is not None and len(mid_raw) >= 2 else None
+        if min(st[1], en[1]) < -1e-6:
+            raise ValueError(f"Profile segment {k + 1} crosses the revolve axis (negative radius).")
+        norm_segs.append({"kind": kind, "start": st, "end": en, "mid": mid})
+
+    for k, s in enumerate(norm_segs):
+        nxt = norm_segs[(k + 1) % len(norm_segs)]
+        if abs(s["end"][0] - nxt["start"][0]) > 1e-3 or abs(s["end"][1] - nxt["start"][1]) > 1e-3:
+            raise ValueError(f"Profile is not closed between segment {k + 1} and {k + 2}.")
+
+    # Sketch on XZ: local x = radius r, local y = axial z; revolve 360 deg around global Z (local Y).
+    wp = cq.Workplane("XZ").moveTo(norm_segs[0]["start"][1], norm_segs[0]["start"][0])
+    for k, s in enumerate(norm_segs):
+        end = (s["end"][1], s["end"][0]) if k < len(norm_segs) - 1 else (norm_segs[0]["start"][1], norm_segs[0]["start"][0])
+        if s["kind"] == "arc":
+            if s["mid"] is None:
+                raise ValueError(f"Arc segment {k + 1} is missing its midpoint.")
+            wp = wp.threePointArc((s["mid"][1], s["mid"][0]), end)
+        else:
+            wp = wp.lineTo(*end)
+    solid = wp.close().revolve(360, (0, 0, 0), (0, 1, 0))
+    val = solid.val()
+    if not val.isValid() or float(val.Volume()) <= 1e-6:
+        raise ValueError("Analytic revolved solid failed B-Rep validity check.")
+    return solid
+
+
 def _build_turned_revolve_cadquery(
     cq: Any,
     features: Sequence[dict[str, Any]],
@@ -433,6 +480,26 @@ def _build_turned_revolve_cadquery(
 
     gear_feat = next((f for f in features if f.get("type") == "spur_gear"), None)
     outer = next((f for f in features if f.get("type") == "outer_cylinder"), None)
+    seg_feat = next(
+        (f for f in features if f.get("type") in ("revolved_profile", "outer_cylinder") and f.get("profile_segments")),
+        None,
+    )
+
+    if seg_feat and not gear_feat:
+        try:
+            solid = _build_revolved_from_segments_cadquery(cq, seg_feat["profile_segments"], scale)
+            bb = solid.val().BoundingBox()
+            r_out = max(abs(bb.xmin), abs(bb.xmax), abs(bb.ymin), abs(bb.ymax))
+            L_mm = float(bb.zlen)
+            od_mm = 2.0 * r_out
+            od = od_mm / scale
+            r_bore = 0.0
+            cb_bottom = None
+            cb_top = None
+            applied.append(seg_feat)
+            return solid, applied
+        except Exception as exc:
+            warnings.append(f"Analytic revolved profile segments fell back to standard builder ({exc}).")
 
     if gear_feat and not outer:
         mod_val = gear_feat.get("module")
@@ -1168,22 +1235,27 @@ def _build_prismatic_extrude_cadquery(
     if has_front or has_top or has_side:
         try:
             prisms: list[Any] = []
+            top_outline_clean: list[tuple[float, float]] = []
             if has_front:
-                fpts = [(float(p[0]) * scale, float(p[1]) * scale) for p in front_profile if isinstance(p, (list, tuple)) and len(p) >= 2]
+                fpts_raw = [(float(p[0]) * scale, float(p[1]) * scale) for p in front_profile if isinstance(p, (list, tuple)) and len(p) >= 2]
+                fpts = clean_polygon_points(fpts_raw, min_area=1e-4, ccw=True)
                 if len(fpts) < 3 or any(not math.isfinite(v) for p in fpts for v in p):
                     raise ValueError("front profile contains invalid points")
                 if min(x for x, _ in fpts) < -0.5 or max(x for x, _ in fpts) > L_mm * 1.08 or min(y for _, y in fpts) < -0.5 or max(y for _, y in fpts) > T_mm * 1.08:
                     raise ValueError("front profile exceeds the confirmed base dimensions")
                 prisms.append(cq.Workplane("XZ").polyline(fpts).close().extrude(-W_mm))
             if has_top:
-                tpts = [(float(p[0]) * scale, float(p[1]) * scale) for p in outline if isinstance(p, (list, tuple)) and len(p) >= 2]
+                tpts_raw = [(float(p[0]) * scale, float(p[1]) * scale) for p in outline if isinstance(p, (list, tuple)) and len(p) >= 2]
+                tpts = clean_polygon_points(tpts_raw, min_area=1e-4, ccw=True)
                 if len(tpts) < 3 or any(not math.isfinite(v) for p in tpts for v in p):
                     raise ValueError("top outline contains invalid points")
                 if min(x for x, _ in tpts) < -0.5 or max(x for x, _ in tpts) > L_mm * 1.08 or min(y for _, y in tpts) < -0.5 or max(y for _, y in tpts) > W_mm * 1.08:
                     raise ValueError("top outline exceeds the confirmed base dimensions")
+                top_outline_clean = tpts
                 prisms.append(cq.Workplane("XY").polyline(tpts).close().extrude(T_mm))
             if has_side:
-                spts = [(float(p[0]) * scale, float(p[1]) * scale) for p in side_profile if isinstance(p, (list, tuple)) and len(p) >= 2]
+                spts_raw = [(float(p[0]) * scale, float(p[1]) * scale) for p in side_profile if isinstance(p, (list, tuple)) and len(p) >= 2]
+                spts = clean_polygon_points(spts_raw, min_area=1e-4, ccw=True)
                 if len(spts) < 3 or any(not math.isfinite(v) for p in spts for v in p):
                     raise ValueError("side profile contains invalid points")
                 if min(x for x, _ in spts) < -0.5 or max(x for x, _ in spts) > W_mm * 1.08 or min(y for _, y in spts) < -0.5 or max(y for _, y in spts) > T_mm * 1.08:
@@ -1201,6 +1273,19 @@ def _build_prismatic_extrude_cadquery(
                 raise ValueError("CSG intersection shrank envelope below confirmed drawing dimensions")
             solid = csg_solid
             applied.append(block)
+            if top_outline_clean:
+                _hole_checks: list[dict[str, Any]] = []
+                for hf in features:
+                    ht = str(hf.get("type") or "").lower()
+                    if ht == "hole_pattern":
+                        hdia = float(hf.get("major_diameter") or hf.get("diameter") or 0.0) * scale
+                        for hx_u, hy_u in hole_pattern_positions(hf, default_center=(float(L) / 2.0, float(W) / 2.0)):
+                            _hole_checks.append({"position": (hx_u * scale, hy_u * scale), "radius": hdia / 2.0, "label": "hole_pattern"})
+                    elif ht in {"hole", "through_hole", "blind_hole", "tapped_hole", "counterbore", "countersink"} and isinstance(hf.get("position"), (list, tuple)) and len(hf["position"]) >= 2:
+                        hdia = float(hf.get("major_diameter") or hf.get("diameter") or 0.0) * scale
+                        _hole_checks.append({"position": (float(hf["position"][0]) * scale, float(hf["position"][1]) * scale), "radius": hdia / 2.0, "label": ht})
+                for diag in validate_hole_positions_in_profile(top_outline_clean, _hole_checks):
+                    warnings.append(f"2D geometry check: {diag['message']}")
         except Exception as exc:
             warnings.append(f"Orthographic profile intersection was unusable ({exc}); used a rectangular base instead.")
             solid = cq.Workplane("XY").box(L_mm, W_mm, T_mm, centered=(False, False, False))
@@ -1258,9 +1343,10 @@ def _build_prismatic_extrude_cadquery(
             else:
                 points = f.get("profile_points") or f.get("points")
                 if points:
-                    pts = [(float(p[0]) * scale + cx, float(p[1]) * scale + cy) for p in points if isinstance(p, (list, tuple)) and len(p) >= 2]
+                    raw_pts = [(float(p[0]) * scale + cx, float(p[1]) * scale + cy) for p in points if isinstance(p, (list, tuple)) and len(p) >= 2]
+                    pts = clean_polygon_points(raw_pts, min_area=1e-4, ccw=True)
                     if len(pts) < 3:
-                        raise ValueError("polygon profile needs at least three points")
+                        raise ValueError("polygon profile needs at least three valid points")
                     tool = cq.Workplane("XY").workplane(offset=z0).polyline(pts).close().extrude(h_mm)
                 else:
                     length = f.get("length")
@@ -1418,7 +1504,10 @@ def _build_prismatic_extrude_cadquery(
                 continue
             try:
                 px, py = float(pos[0]) * scale, float(pos[1]) * scale
-                pts = [(float(p[0]) * scale + px, float(p[1]) * scale + py) for p in points]
+                raw_pts = [(float(p[0]) * scale + px, float(p[1]) * scale + py) for p in points if isinstance(p, (list, tuple)) and len(p) >= 2]
+                pts = clean_polygon_points(raw_pts, min_area=1e-4, ccw=True)
+                if len(pts) < 3:
+                    raise ValueError("polygon pocket profile needs at least three valid points")
                 d_mm = min(T_mm, float(dep) * scale)
                 cutter = cq.Workplane("XY").workplane(offset=T_mm - d_mm).polyline(pts).close().extrude(d_mm + 1.0)
                 solid, changed = checked_boolean(solid, cutter, "cut", "Polygon pocket")

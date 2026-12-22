@@ -106,8 +106,10 @@ def assess_image_clarity(
             "laplacian_var": 0.0,
         }
 
-    ocr_toks = [t for t in tokens if t.get("source") == "ocr"] if page_kind == "HYBRID" else list(tokens)
-    confs = sorted(float(t.get("confidence", 0.0) or 0.0) for t in ocr_toks)
+    ocr_toks = [
+        t for t in tokens if str(t.get("source") or "").startswith("ocr")
+    ] if page_kind == "HYBRID" else list(tokens)
+    confs = sorted(float(t.get("confidence", t.get("conf", 0.0)) or 0.0) for t in ocr_toks)
     n_toks = len(confs)
     mean_conf = round(sum(confs) / n_toks, 4) if n_toks else 0.0
     med_conf = round(confs[n_toks // 2], 4) if n_toks else 0.0
@@ -173,6 +175,7 @@ def assess_image_clarity(
         "low_conf_ratio": low_ratio,
         "median_text_px": med_tok_h,
         "p25_text_px": p25_tok_h,
+        "stamp_overlay_tokens": sum(1 for t in tokens if t.get("source") == "pymupdf") if page_kind == "HYBRID" else 0,
         "laplacian_var": lap_var,
     }
 
@@ -689,7 +692,7 @@ def _run_rapidocr(bgr: np.ndarray, page: int, *, use_crop_cache: bool = True) ->
     os.environ.setdefault("ONNXRUNTIME_DISABLE_GPU", "1")
     from rapidocr_onnxruntime import RapidOCR
     if _RAPID_ENGINE is None:
-        n_thr = 1 if os.environ.get("RENDER") else max(1, min(3, (os.cpu_count() or 2) // 2))
+        n_thr = 1 if (os.environ.get("RENDER") or os.environ.get("RAILWAY_ENVIRONMENT")) else max(1, min(3, (os.cpu_count() or 2) // 2))
         _RAPID_ENGINE = RapidOCR(intra_op_num_threads=n_thr, inter_op_num_threads=1)
     res, _ = _RAPID_ENGINE(bgr, use_cls=False)
     tokens: list[dict[str, Any]] = []
@@ -743,7 +746,7 @@ def _run_rapidocr_rec_only(
     from rapidocr_onnxruntime import RapidOCR
 
     if _RAPID_ENGINE is None:
-        n_thr = 1 if os.environ.get("RENDER") else max(1, min(3, (os.cpu_count() or 2) // 2))
+        n_thr = 1 if (os.environ.get("RENDER") or os.environ.get("RAILWAY_ENVIRONMENT")) else max(1, min(3, (os.cpu_count() or 2) // 2))
         _RAPID_ENGINE = RapidOCR(intra_op_num_threads=n_thr, inter_op_num_threads=1)
 
     res, _ = _RAPID_ENGINE(bgr, use_det=False, use_cls=False, use_rec=True)
@@ -2141,24 +2144,44 @@ def ingest_drawing(file_path: str | Path, max_pages: int = 5, force_ocr: bool = 
                         or any(e["coverage"] >= _SIGNIFICANT_IMAGE_COVERAGE for e in embedded_imgs)
                     )
 
+                    # Exact DrawTo3D-style rawdict extraction: rotation_matrix, font size, angle,
+                    # CAD symbol-font decoding, and vector-drawn Ø / ± / ° / [basic] / surface-finish recovery
+                    vec_segs_raw: list[list[int]] = []
+                    vec_meta: dict[str, Any] = {}
                     pm_tokens: list[dict[str, Any]] = []
-                    for x0, y0, x1, y1, word, *_ in raw_words:
-                        w_str = str(word).strip()
-                        if not w_str:
-                            continue
-                        px0 = max(0, int(round(x0 * scale)))
-                        py0 = max(0, int(round(y0 * scale)))
-                        px1 = max(px0 + 1, int(round(x1 * scale)))
-                        py1 = max(py0 + 1, int(round(y1 * scale)))
-                        pm_tokens.append(
-                            Token(
-                                text=w_str,
-                                bbox=[px0, py0, px1 - px0, py1 - py0],
-                                confidence=1.0,
-                                source="pymupdf",
-                                page=page_num,
-                            ).to_dict()
+                    try:
+                        from .pdf_vector_extract import extract_pdf_vector_data
+
+                        pm_tokens, vec_segs_raw, vec_meta = extract_pdf_vector_data(
+                            page,
+                            dpi_scale=scale,
+                            page_num=page_num,
+                            max_img_dim=max(img_w, img_h),
                         )
+                    except Exception as exc:
+                        logger.debug("rawdict vector PDF extraction fell back to words (%s)", exc)
+                        pm_tokens = []
+                        vec_segs_raw = []
+                        vec_meta = {}
+
+                    if not pm_tokens:
+                        for x0, y0, x1, y1, word, *_ in raw_words:
+                            w_str = str(word).strip()
+                            if not w_str:
+                                continue
+                            px0 = max(0, int(round(x0 * scale)))
+                            py0 = max(0, int(round(y0 * scale)))
+                            px1 = max(px0 + 1, int(round(x1 * scale)))
+                            py1 = max(py0 + 1, int(round(y1 * scale)))
+                            pm_tokens.append(
+                                Token(
+                                    text=w_str,
+                                    bbox=[px0, py0, px1 - px0, py1 - py0],
+                                    confidence=1.0,
+                                    source="pymupdf",
+                                    page=page_num,
+                                ).to_dict()
+                            )
 
                     if has_sig_img:
                         ocr_img_tokens, ocr_eng, ocr_timings = _ocr_embedded_image_regions(
@@ -2213,26 +2236,33 @@ def ingest_drawing(file_path: str | Path, max_pages: int = 5, force_ocr: bool = 
                         )
                     else:
                         callouts = merge_nearby_tokens(pm_tokens, gray=gray)
-                        vec_segs: list[list[int]] = []
-                        try:
-                            max_dim = max(img_w, img_h)
-                            for d_path in page.get_drawings():
-                                for d_item in d_path.get("items") or []:
-                                    if d_item[0] == "l":
-                                        p0, p1 = d_item[1], d_item[2]
-                                        sx0, sy0 = int(round(p0.x * scale)), int(round(p0.y * scale))
-                                        sx1, sy1 = int(round(p1.x * scale)), int(round(p1.y * scale))
-                                        seg_len = math.hypot(sx1 - sx0, sy1 - sy0)
-                                        if 6.0 <= seg_len <= 0.55 * max_dim:
-                                            vec_segs.append([sx0, sy0, sx1, sy1])
-                        except Exception:
-                            vec_segs = []
+                        vec_segs = list(vec_segs_raw)
+                        if not vec_segs:
+                            try:
+                                max_dim = max(img_w, img_h)
+                                for d_path in page.get_drawings():
+                                    for d_item in d_path.get("items") or []:
+                                        if d_item[0] == "l":
+                                            p0, p1 = d_item[1], d_item[2]
+                                            sx0, sy0 = int(round(p0.x * scale)), int(round(p0.y * scale))
+                                            sx1, sy1 = int(round(p1.x * scale)), int(round(p1.y * scale))
+                                            seg_len = math.hypot(sx1 - sx0, sy1 - sy0)
+                                            if 6.0 <= seg_len <= 0.55 * max_dim:
+                                                vec_segs.append([sx0, sy0, sx1, sy1])
+                            except Exception:
+                                vec_segs = []
                         logger.info(
-                            "Ingested PDF page %d via PyMuPDF text layer (%d tokens -> %d callouts, %d vector segs, %.1f DPI)",
+                            "Ingested PDF page %d via PyMuPDF rawdict layer (%d tokens -> %d callouts, %d vector segs, "
+                            "vec_Ø=%d vec_±=%d vec_°=%d basic=%d sf=%d, %.1f DPI)",
                             page_num,
                             len(pm_tokens),
                             len(callouts),
                             len(vec_segs),
+                            int(vec_meta.get("vector_diameter_recovered") or 0),
+                            int(vec_meta.get("vector_pm_recovered") or 0),
+                            int(vec_meta.get("vector_degree_recovered") or 0),
+                            int(vec_meta.get("basic_box_count") or 0),
+                            int(vec_meta.get("surface_finish_count") or 0),
                             dpi,
                         )
                         results.append(

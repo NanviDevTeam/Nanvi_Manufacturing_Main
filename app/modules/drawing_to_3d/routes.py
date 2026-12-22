@@ -263,7 +263,7 @@ def _set_session_cookie(response: Response | None, session_token: str, max_age: 
     if response is not None:
         cookie_secure = (
             os.getenv("COOKIE_SECURE", "").strip().lower() in ("1", "true", "yes", "on")
-            or bool(os.getenv("RENDER"))
+            or bool(os.getenv("RENDER") or os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"))
         )
         response.set_cookie(
             key="nanvi_session",
@@ -1253,31 +1253,10 @@ class GenBody(BaseModel):
 
 @router.post("/projects/{pid}/generate")
 def generate(pid: str, body: GenBody, sess: dict | None = Depends(optional_authenticated_session), db: Session = Depends(get_db)):
-    require_step_access(sess, 4)
-    p = _get(db, pid, sess)
-    try:
-        res = services.generate_model(db, p, body.part_type, body.params, body.unit or "")
-        record_activity(
-            db=db,
-            sess=sess,
-            category="3D CAD",
-            action="GENERATE_3D_CAD",
-            project_id=p.id,
-            file_name=p.drawing_name,
-            status="success",
-            summary=f"Generated {body.part_type} 3D CAD for '{p.drawing_name}' ({body.unit or 'mm'})",
-            details={
-                "part_type": body.part_type,
-                "unit": body.unit or "mm",
-                "params": body.params,
-                "result": {k: v for k, v in (res or {}).items() if k in ("status", "volume_mm3", "bbox", "warnings", "model_id")},
-            },
-        )
-        return res
-    except cad.DimensionError as e:
-        raise HTTPException(422, {"message": str(e), "missing": e.missing})
-    except Exception as e:
-        raise HTTPException(500, f"CAD generation failed: {e}")
+    raise HTTPException(
+        410,
+        "Legacy parametric 3D generator is disconnected. Use DrawTo3D (/api/inspection/projects/{pid}/build3d or /drawto3d/manual-build).",
+    )
 
 
 @router.get("/projects/{pid}/file/{kind}")
@@ -1331,40 +1310,23 @@ def download(pid: str, fmt: str, sess: dict | None = Depends(optional_authentica
 
 @router.post("/projects/{pid}/auto-build")
 def auto_build(pid: str, sess: dict | None = Depends(optional_authenticated_session), db: Session = Depends(get_db)):
-    """Read measurements from the drawing and propose a 3D part (nothing is built until the user confirms)."""
-    import json, cv2
-    from . import autobuild, ocr
+    """Run DrawTo3D open-sizes / drawing reader directly on the uploaded file (legacy autobuild is disconnected)."""
+    from inspection import drawto3d_engine
     require_step_access(sess, 2)
     p = _get(db, pid, sess)
-    a = json.loads(p.analysis_json or "{}")
     folder = services.get_project_folder(p)
-    img = folder / "preview.png"
-    if not img.exists():
-        for fn in ("enhanced.png", "annotated.png", "page_1.png"):
-            if (folder / fn).exists():
-                img = folder / fn
-                break
-    if not img.exists():
-        raise HTTPException(400, "Drawing image is not available")
-    gray = cv2.imread(str(img), 0)
-    res = ocr.extract_dimensions(gray)
-    unit = res.get("unit_note") or a.get("unit_note")
-    out = autobuild.autobuild(gray, res["words"], res["items"], unit, notes_info=res.get("notes_info"))
-    if not out.get("ok"):
-        sb = autobuild.smart_fallback_build(gray, a.get("recognition"), res["items"], unit, notes_info=res.get("notes_info"))
-        if sb:
-            out["smart_build"] = sb
-    record_activity(
-        db=db,
-        sess=sess,
-        category="3D CAD",
-        action="AUTO_BUILD_3D",
-        project_id=p.id,
-        file_name=p.drawing_name,
-        status="success" if out.get("ok") else "warning",
-        summary=f"Auto-build analysis on '{p.drawing_name}' -> part: {out.get('part_type') or 'unknown'}, ok={bool(out.get('ok'))}",
-        details={"ok": out.get("ok"), "part_type": out.get("part_type"), "unit": unit, "params": out.get("params")},
-    )
+    supported = {".pdf", ".dxf", ".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp"}
+    src = None
+    for cand in sorted(folder.glob("original.*")):
+        if cand.is_file() and cand.stat().st_size > 0 and cand.suffix.lower() in supported:
+            src = cand
+            break
+    if src is None and p.original_file and Path(p.original_file).is_file():
+        src = Path(p.original_file)
+    if src is None:
+        raise HTTPException(400, "Original drawing file is not available for DrawTo3D")
+    out = drawto3d_engine.get_open_sizes(src)
+    out["engine"] = "drawto3d"
     return out
 
 

@@ -20,6 +20,8 @@ from typing import Any, Optional, Sequence
 import cv2
 import numpy as np
 
+from .geometry2d import clean_polygon_points, polygon_contains_polygon
+from .spatial_index import optimal_assign_cost_matrix
 from .mechanical_standards import parse_keyway_callout, parse_thread_callout
 from .model_patterns import resolve_model_pattern
 from .parser import parse_dimension
@@ -556,13 +558,23 @@ def _detect_view_outline(
                             pts = approx.reshape(-1, 2)
                             if 4 <= len(pts) <= 48:
                                 target_x, target_y = (max(x_size, y_size), min(x_size, y_size)) if bw >= bh else (min(x_size, y_size), max(x_size, y_size))
-                                return [
+                                raw_profile = [
                                     [
                                         round((float(px) - bx) / max(1, bw) * target_x, 3),
                                         round((bh - (float(py) - by)) / max(1, bh) * target_y, 3),
                                     ]
                                     for px, py in pts
                                 ]
+                                cleaned_profile = clean_polygon_points(
+                                    raw_profile,
+                                    min_area=max(1e-3, 0.05 * target_x * target_y),
+                                    simplify_tol=0.0,
+                                    ccw=True,
+                                    precision=3,
+                                )
+                                if len(cleaned_profile) >= 4:
+                                    return [[x, y] for x, y in cleaned_profile]
+                                return raw_profile
 
     # Direct vector PDF closed-loop fallback via PyMuPDF page.get_drawings()
     if source_path and str(source_path).lower().endswith(".pdf"):
@@ -1932,7 +1944,14 @@ def _extract_prismatic_features(
             dxf_prof = extract_dxf_closed_profiles(source_path)
             if dxf_prof.get("outer_loop") and not base_feature.get("outline"):
                 base_feature["outline"] = dxf_prof["outer_loop"]
-            dxf_inner_loops = list(dxf_prof.get("inner_loops") or [])
+            raw_inners = list(dxf_prof.get("inner_loops") or [])
+            if base_feature.get("outline"):
+                dxf_inner_loops = [
+                    lp for lp in raw_inners
+                    if len(lp) >= 3 and polygon_contains_polygon(base_feature["outline"], lp, tol=0.25)
+                ]
+            else:
+                dxf_inner_loops = raw_inners
         except Exception:
             pass
     features.append(base_feature)
@@ -1966,8 +1985,53 @@ def _extract_prismatic_features(
             all_detected_circles.extend(c_list)
             detected_slots.extend(s_list)
 
+    # Globally optimal Hungarian assignment (SciPy) of detected circles to diameter callouts
+    # (prevents greedy stealing when multiple hole sizes appear in the same view).
+    eligible_dim_indices = [
+        di for di, d in enumerate(diam_dims)
+        if not (length is not None and width is not None and d["nominal"] >= 0.98 * min(length, width))
+    ]
+    circle_pool: list[tuple[tuple[Any, int], Any, dict[str, Any]]] = []
+    seen_pool_keys: set[tuple[Any, int]] = set()
+    face_vids = {fv.get("id") for fv in face_views}
+    dim_vids = {diam_dims[di].get("view_id") for di in eligible_dim_indices}
+    for fv in face_views + side_views:
+        fvid = fv.get("id")
+        if fvid not in face_vids and fvid not in dim_vids:
+            continue
+        for ci, c_obj in enumerate(detected_circles_by_vid.get(fvid) or []):
+            ck = (fvid, ci)
+            if ck not in seen_pool_keys:
+                seen_pool_keys.add(ck)
+                circle_pool.append((ck, fvid, c_obj))
+
+    hungarian_positions_by_dim: dict[int, list[list[float]]] = {}
     used_circle_keys: set[tuple[Any, int]] = set()
-    for d in diam_dims:
+    if eligible_dim_indices and circle_pool:
+        slot_to_dim: list[int] = []
+        for di in eligible_dim_indices:
+            for _ in range(max(1, int(diam_dims[di]["qty"]))):
+                slot_to_dim.append(di)
+        cost_mat = np.full((len(slot_to_dim), len(circle_pool)), np.inf, dtype=np.float64)
+        for ri, di in enumerate(slot_to_dim):
+            d_obj = diam_dims[di]
+            nom = float(d_obj["nominal"])
+            own_vid = d_obj.get("view_id")
+            tol_m = max(0.45 * nom, 2.0 if sheet_unit == "mm" else 0.12)
+            for ci, (_, c_vid, c_obj) in enumerate(circle_pool):
+                err = abs(float(c_obj["diameter"]) - nom)
+                if err <= tol_m:
+                    same_view = (own_vid is None) or (c_vid == own_vid)
+                    if not same_view and c_vid not in face_vids:
+                        continue
+                    cost_mat[ri, ci] = (err / tol_m) + (0.0 if same_view else 0.08)
+        for ri, ci, _ in optimal_assign_cost_matrix(cost_mat, max_cost=1.10):
+            ck, _, c_obj = circle_pool[ci]
+            di = slot_to_dim[ri]
+            hungarian_positions_by_dim.setdefault(di, []).append(c_obj["position"])
+            used_circle_keys.add(ck)
+
+    for di, d in enumerate(diam_dims):
         if length is not None and width is not None and d["nominal"] >= 0.98 * min(length, width):
             continue
         m_dp = _DEPTH_EXTRACT_RE.search(d["text"])
@@ -1979,29 +2043,7 @@ def _extract_prismatic_features(
         hole_depth = float(parsed_depth) if parsed_depth is not None else (float(m_dp.group(1)) if m_dp else None)
         qty = d["qty"]
 
-        # Prefer circles detected in the dimension's own view (front/top first, then face fallback)
-        own_vid = d.get("view_id")
-        pool_cands: list[tuple[tuple[Any, int], dict[str, Any]]] = []
-        if own_vid in detected_circles_by_vid and detected_circles_by_vid[own_vid]:
-            for i, c in enumerate(detected_circles_by_vid[own_vid]):
-                k = (own_vid, i)
-                if k not in used_circle_keys:
-                    pool_cands.append((k, c))
-        if not pool_cands:
-            for fv in face_views:
-                fvid = fv.get("id")
-                for i, c in enumerate(detected_circles_by_vid.get(fvid) or []):
-                    k = (fvid, i)
-                    if k not in used_circle_keys:
-                        pool_cands.append((k, c))
-
-        matched_positions: list[list[float]] = []
-        pool_cands.sort(key=lambda pair: abs(pair[1]["diameter"] - d["nominal"]))
-        tol_match = max(0.45 * d["nominal"], 2.0 if sheet_unit == "mm" else 0.12)
-        for k, c in pool_cands[:qty]:
-            if abs(c["diameter"] - d["nominal"]) <= tol_match:
-                matched_positions.append(c["position"])
-                used_circle_keys.add(k)
+        matched_positions: list[list[float]] = list(hungarian_positions_by_dim.get(di) or [])
 
         if matched_positions:
             # Keep a repeated callout as one parametric feature.  This mirrors
@@ -2335,15 +2377,40 @@ def extract_features(
     )
 
     if part_class == "TURNED":
-        features, warnings = _extract_turned_features(
-            dims,
-            views,
-            sheet_unit,
-            part_cls_info=part_cls_info,
-            drawing_text=str(views_result.get("drawing_text") or ""),
-            drawing_tokens=views_result.get("drawing_tokens") or [],
-            gray=gray,
-        )
+        revolved_sol = None
+        if source_path and str(source_path).lower().endswith(".pdf") and Path(source_path).is_file():
+            try:
+                from .revolved_solver import solve_revolved_section_from_pdf
+
+                revolved_sol = solve_revolved_section_from_pdf(source_path)
+            except Exception as exc:
+                logger.debug("Direct revolved PDF section solver skipped (%s)", exc)
+                revolved_sol = None
+        if revolved_sol and revolved_sol.get("profile_segments"):
+            features = [
+                {
+                    "type": "revolved_profile",
+                    "profile_segments": revolved_sol["profile_segments"],
+                    "outer_diameter": revolved_sol["outer_diameter_mm"],
+                    "bore_diameter": revolved_sol["bore_diameter_mm"],
+                    "length": revolved_sol["length_mm"],
+                    "unit": "mm",
+                    "detect_mode": revolved_sol["detect_mode"],
+                    "used_dimensions": revolved_sol["used_dimensions"],
+                    "source_text": "Direct vector PDF Shapely least-squares section solver",
+                }
+            ]
+            warnings = list(revolved_sol.get("notes") or [])
+        else:
+            features, warnings = _extract_turned_features(
+                dims,
+                views,
+                sheet_unit,
+                part_cls_info=part_cls_info,
+                drawing_text=str(views_result.get("drawing_text") or ""),
+                drawing_tokens=views_result.get("drawing_tokens") or [],
+                gray=gray,
+            )
     else:
         features, warnings = _extract_prismatic_features(
             dims,
@@ -2364,7 +2431,7 @@ def extract_features(
             *(str(item) for item in (part_cls_info.get("evidence") or [])),
         ]
     )
-    if part_class == "TURNED":
+    if part_class == "TURNED" and not any(f.get("type") == "revolved_profile" for f in features):
         pattern_dimensions = list(dims)
         known_dimension_ids = {dimension.get("id") for dimension in pattern_dimensions}
         for view in views:

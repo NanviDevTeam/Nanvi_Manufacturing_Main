@@ -25,13 +25,14 @@ app = FastAPI(title="Nanvi Manufacturing AI - Drawing to 3D CAD & Multi-Agent In
 
 # Configure CORS safely:
 # - If CORS_ORIGINS is set (comma-separated URLs), allow those origins explicitly.
-# - On Render with CORS_ORIGINS unset, default to strict same-origin ([]).
+# - On Render/Railway with CORS_ORIGINS unset, default to strict same-origin ([]).
 # - Locally with CORS_ORIGINS unset, allow localhost dev origins.
 _raw_cors = os.getenv("CORS_ORIGINS", "").strip()
+_is_cloud = bool(os.getenv("RENDER") or os.getenv("RAILWAY_ENVIRONMENT") or os.getenv("RAILWAY_PROJECT_ID"))
 if _raw_cors:
     _cors_origins = [o.strip() for o in _raw_cors.split(",") if o.strip()]
     _cors_allow_creds = "*" not in _cors_origins
-elif os.getenv("RENDER"):
+elif _is_cloud:
     _cors_origins = []
     _cors_allow_creds = False
 else:
