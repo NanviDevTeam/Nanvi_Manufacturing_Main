@@ -49,7 +49,7 @@ _LEGEND_KEYWORDS = (
 )
 _PART_TABLE_KEYWORDS = (
     "PART NO", "PART NUMBER", "PARTS LIST", "BILL OF MATERIALS", "BOM",
-    "COMMENTS", "ITEM NO", "QTY", "DESCRIPTION", "THREAD",
+    "COMMENTS", "ITEM NO", "ITEM", "QTY", "DESCRIPTION", "THREAD", "SPECIFICATION", "MATL", "REMARK", "SCREW",
     # Multilingual BOM, Bend Tables, and Process Routing Tables
     "TEN CHI TIET", "VAT LIEU", "GHI CHU", "NO.",
     "DIRECTION", "INNER RADIUS", "BEND", "SATIN ALMA", "LAZER", "BUKUM", "KESME", "DELME", "MONTAJ",
@@ -3730,6 +3730,20 @@ def analyze_layout(
         excluded_inner_boxes=nested_emb_regions,
     )
     rev_box = rev_table["bbox"] if rev_table else None
+    # Snap an inflated revision_table left edge rightward to its true ruled vertical border so
+    # adjacent right-side balloon columns (e.g. 19..25 next to a Gates revision table) are never swallowed.
+    if rev_table and isinstance(rev_box, (list, tuple)) and len(rev_box) >= 4 and gray is not None and gray.size > 0:
+        _rx, _ry, _rw, _rh = [int(value) for value in rev_box[:4]]
+        _sub_r = gray[max(0, _ry) : min(H, _ry + _rh), max(0, _rx) : min(W, _rx + int(0.45 * _rw))]
+        if _sub_r.size > 0 and _sub_r.shape[1] >= 24 and _sub_r.shape[0] >= 40:
+            _col_cov_r = np.mean(_sub_r < 190, axis=0)
+            _vl_hits = [int(i) for i, _c in enumerate(_col_cov_r) if _c >= 0.45]
+            if _vl_hits and _vl_hits[0] >= 18:
+                _new_rx = _rx + _vl_hits[0] - 4
+                _new_rw = (_rx + _rw) - _new_rx
+                if _new_rw >= 120:
+                    rev_table["bbox"] = [_new_rx, _ry, _new_rw, _rh]
+                    rev_box = rev_table["bbox"]
     if rev_table and tb_box and isinstance(rev_box, (list, tuple)) and len(rev_box) >= 4:
         rx, ry, rw, rh = [int(value) for value in rev_box[:4]]
         tbx, tby, tbw, _ = [int(value) for value in tb_box[:4]]
@@ -3912,7 +3926,261 @@ def analyze_layout(
         elif generic_label and _ADMIN_VIEW_TEXT_RE.search(view_text):
             view.ignore_for_inspection = True
             view.ignore_reason = "administrative text region"
+        elif re.search(r"\b(?:ALTERATION\s+DETAILS?|ALTERATION\s+RECORD|CHANGE\s+RECORD)\b", view_text, re.I) or (
+            re.search(r"\bALTERATION\b", view_text, re.I) and re.search(r"\b(?:DETAIL|DATE|REV|SYM|SIGN|BY)\b", view_text, re.I)
+        ):
+            view.view_type = "table"
+            view.ignore_for_inspection = True
+            view.ignore_reason = "alteration details table"
     views = [v.to_dict() for v in view_objs]
+
+    # Detect border general-tolerance range tables (e.g. Proteck '0-6 ±0.1 ... 4000-8000 ±3.0')
+    # and extra non-inspection tables (Gear Parameters, Polar Coordinate, Alteration Details).
+    general_tol_table: dict[str, Any] | None = None
+    extra_excluded_tables: list[dict[str, Any]] = []
+    _range_row_rx = re.compile(r">?\s*\d+(?:\.\d+)?\s*(?:[-–—~]|TO)\s*\d+(?:\.\d+)?\s*[:=]?\s*±\s*(?:\d+(?:\.\d+)?|\.\d+)", re.I)
+    _extra_tbl_anchors: list[tuple[str, re.Pattern[str]]] = [
+        ("GEAR PARAMETER TABLE", re.compile(r"\b(?:GEAR\s+(?:DATA|PARAMETERS?)|PRESSURE\s+ANGLE|HELIX\s+ANGLE|PITCH\s+DIAMETER)\b|齿轮参数|模数|压力角|螺旋角", re.I)),
+        ("ALTERATION DETAILS TABLE", re.compile(r"\b(?:ALTERATION\s+DETAILS?|ALTERATION\s+RECORD|CHANGE\s+RECORD)\b", re.I)),
+        ("POLAR COORDINATE TABLE", re.compile(r"\bPOLAR\s+COORD(?:INATE)?S?\b|\bTAG\s+R\s+ANGLE\b", re.I)),
+    ]
+    _known_excl = [b for b in (tb_box, rev_box, part_box) if isinstance(b, list) and len(b) >= 4]
+
+    for tbl_b in (tables or []):
+        tx, ty, tw, th = [int(v) for v in tbl_b[:4]]
+        if tw <= 20 or th <= 20 or tw * th > 0.40 * W * H:
+            continue
+        if any(_iou(tbl_b, kb) > 0.45 for kb in _known_excl):
+            continue
+        t_toks = [
+            tk for tk in active_tokens
+            if isinstance(tk.get("bbox"), (list, tuple)) and len(tk["bbox"]) >= 4
+            and _pt_in_bbox(*_bbox_center(list(tk["bbox"])), tbl_b, pad=4)
+        ]
+        if not t_toks:
+            continue
+        t_lines = _group_tokens_into_lines(t_toks)
+        t_text = "\n".join(ln["text"] for ln in t_lines)
+        range_hits = len(_range_row_rx.findall(t_text))
+        if range_hits >= 3 or (
+            range_hits >= 2 and re.search(r"GENERAL\s+TOL|LINEAR\s+TOL|TOLERANCE\s+TABLE|BASIC\s+SIZE", t_text, re.I)
+        ):
+            if general_tol_table is None:
+                general_tol_table = {"bbox": list(tbl_b), "label": "GENERAL TOLERANCE TABLE", "raw_text": t_text}
+                _known_excl.append(list(tbl_b))
+            continue
+        for lbl_e, rx_e in _extra_tbl_anchors:
+            if rx_e.search(t_text):
+                extra_excluded_tables.append({"bbox": list(tbl_b), "label": lbl_e})
+                _known_excl.append(list(tbl_b))
+                break
+
+    # Fallback: detect unruled/rotated border-strip range tolerance cluster (separate 'lo-hi' & '±tol' tokens
+    # as seen on Proteck 009-016 rotated left-border tables, OR horizontal stacked 'lo-hi ±tol' lines).
+    if general_tol_table is None:
+        rg_lines = [
+            ln for ln in (lines or [])
+            if _range_row_rx.search(ln.get("text") or "")
+            and not any(_pt_in_bbox(*_bbox_center(ln["bbox"]), kb, pad=2) for kb in _known_excl if isinstance(kb, list))
+        ]
+        if len(rg_lines) >= 3:
+            rg_sorted = sorted(rg_lines, key=lambda l: (l["bbox"][0], l["bbox"][1]))
+            clusters: list[list[dict[str, Any]]] = []
+            for rl in rg_sorted:
+                rx, ry, rw, rh = rl["bbox"]
+                placed = False
+                for cl in clusters:
+                    cx0 = min(x["bbox"][0] for x in cl)
+                    cx1 = max(x["bbox"][0] + x["bbox"][2] for x in cl)
+                    cy1 = max(x["bbox"][1] + x["bbox"][3] for x in cl)
+                    if abs(rx - cx0) <= max(140, rw) and (ry - cy1) <= max(90, 4 * rh) and rx <= cx1 + 80:
+                        cl.append(rl)
+                        placed = True
+                        break
+                if not placed:
+                    clusters.append([rl])
+            best_cl = max(clusters, key=len)
+            if len(best_cl) >= 3:
+                ub = _union_boxes([x["bbox"] for x in best_cl])
+                pad_u = [max(0, ub[0] - 12), max(0, ub[1] - 12), min(W, ub[0] + ub[2] + 12) - max(0, ub[0] - 12), min(H, ub[1] + ub[3] + 12) - max(0, ub[1] - 12)]
+                raw_rg = "\n".join(x["text"] for x in sorted(best_cl, key=lambda z: z["bbox"][1]))
+                general_tol_table = {"bbox": pad_u, "label": "GENERAL TOLERANCE TABLE", "raw_text": raw_rg}
+
+    if general_tol_table is None:
+        # Columnar / 90°-rotated border table: pair bare range tokens ('0-6', '6-30', '2000-4000')
+        # with nearby same-Y '±tol' tokens in adjacent columns along left/right sheet margin.
+        _bare_rg_rx = re.compile(r"^\s*>?\s*(\d+(?:\.\d+)?)\s*[-–—~]\s*(\d+(?:\.\d+)?)\s*$")
+        _bare_pm_rx = re.compile(r"^\s*±\s*(\d+(?:\.\d+)?|\.\d+)\s*$")
+        rg_toks = [
+            tk for tk in active_tokens
+            if isinstance(tk.get("bbox"), (list, tuple)) and len(tk["bbox"]) >= 4
+            and _bare_rg_rx.match(str(tk.get("text") or ""))
+            and (tk["bbox"][0] <= 0.14 * W or (tk["bbox"][0] + tk["bbox"][2]) >= 0.86 * W)
+            and not any(_pt_in_bbox(*_bbox_center(list(tk["bbox"])), kb, pad=2) for kb in _known_excl if isinstance(kb, list))
+        ]
+        pm_toks = [
+            tk for tk in active_tokens
+            if isinstance(tk.get("bbox"), (list, tuple)) and len(tk["bbox"]) >= 4
+            and _bare_pm_rx.match(str(tk.get("text") or ""))
+            and (tk["bbox"][0] <= 0.14 * W or (tk["bbox"][0] + tk["bbox"][2]) >= 0.86 * W)
+            and not any(_pt_in_bbox(*_bbox_center(list(tk["bbox"])), kb, pad=2) for kb in _known_excl if isinstance(kb, list))
+        ]
+        paired_rows: list[tuple[float, float, float, list[int]]] = []
+        used_pm_boxes: list[list[int]] = []
+        for rt in rg_toks:
+            mr = _bare_rg_rx.match(str(rt.get("text") or ""))
+            if not mr:
+                continue
+            lo_v, hi_v = float(mr.group(1)), float(mr.group(2))
+            if hi_v <= lo_v:
+                continue
+            rcx, rcy = _bbox_center(list(rt["bbox"]))
+            rh_eff = max(float(rt["bbox"][2]), float(rt["bbox"][3]), 20.0)
+            best_pm = None
+            best_dx = float("inf")
+            for pt in pm_toks:
+                pcx, pcy = _bbox_center(list(pt["bbox"]))
+                if abs(pcy - rcy) <= max(36.0, 0.55 * rh_eff) and abs(pcx - rcx) <= 0.08 * W:
+                    dx_p = abs(pcx - rcx)
+                    if dx_p < best_dx:
+                        best_dx = dx_p
+                        best_pm = pt
+            if best_pm is not None:
+                mp = _bare_pm_rx.match(str(best_pm.get("text") or ""))
+                if mp:
+                    paired_rows.append((lo_v, hi_v, float(mp.group(1)), list(rt["bbox"])))
+                    used_pm_boxes.append(list(best_pm["bbox"]))
+                    # Include parallel duplicate tolerance column (e.g. Machining/Sheet-Metal pair at x=112 & x=150)
+                    for pt2 in pm_toks:
+                        pcx2, pcy2 = _bbox_center(list(pt2["bbox"]))
+                        if abs(pcy2 - rcy) <= max(36.0, 0.55 * rh_eff) and abs(pcx2 - rcx) <= 0.08 * W:
+                            used_pm_boxes.append(list(pt2["bbox"]))
+        if len(paired_rows) >= 3:
+            # Include nearby 'Tolerance' header token in the same margin strip so box covers the full table
+            all_gt_boxes = [r[3] for r in paired_rows] + used_pm_boxes
+            ub0 = _union_boxes(all_gt_boxes)
+            for tk in active_tokens:
+                if re.search(r"TOLERANCE", str(tk.get("text") or ""), re.I) and isinstance(tk.get("bbox"), (list, tuple)) and len(tk["bbox"]) >= 4:
+                    tcx, tcy = _bbox_center(list(tk["bbox"]))
+                    if (ub0[0] - 80) <= tcx <= (ub0[0] + ub0[2] + 80) and (ub0[1] - 260) <= tcy <= (ub0[1] + ub0[3] + 320):
+                        all_gt_boxes.append(list(tk["bbox"]))
+            ub = _union_boxes(all_gt_boxes)
+            pad_u = [max(0, ub[0] - 14), max(0, ub[1] - 14), min(W, ub[0] + ub[2] + 14) - max(0, ub[0] - 14), min(H, ub[1] + ub[3] + 14) - max(0, ub[1] - 14)]
+            raw_rg = "\n".join(f"{lo:g}-{hi:g} ±{tv:g}" for lo, hi, tv, _ in sorted(paired_rows, key=lambda r: r[0]))
+            general_tol_table = {"bbox": pad_u, "label": "GENERAL TOLERANCE TABLE", "raw_text": raw_rg}
+
+    # Bottom-up / right-side assembly BOM detection (e.g. 001_assembly_wren80i_turbine.pdf:
+    # 'Item' / 'Qty' / 'Part' header row at bottom-right with rows stacking upward above it).
+    if part_box is None:
+        bom_hdr_box: list[int] | None = None
+        for ln in (lines or []):
+            ltxt = str(ln.get("text") or "")
+            lb = ln.get("bbox")
+            if not lb or len(lb) < 4:
+                continue
+            if (
+                re.search(r"\bITEM\b", ltxt, re.I)
+                and re.search(r"\bQTY\b", ltxt, re.I)
+                and re.search(r"\bPARTS?\b|\bDESCRIPTION\b|\bSPEC", ltxt, re.I)
+            ):
+                bom_hdr_box = [int(v) for v in lb[:4]]
+                break
+        # Fallback: pair separate 'Item' + 'Qty' + 'Part(s)/Description' tokens on the same horizontal line
+        if bom_hdr_box is None:
+            for it_tk in active_tokens:
+                if not re.fullmatch(r"ITEM\.?", str(it_tk.get("text") or "").strip(), re.I):
+                    continue
+                ix, iy, iw, ih = [int(v) for v in it_tk["bbox"][:4]]
+                icy = iy + ih / 2.0
+                row_hdrs = [
+                    tk for tk in active_tokens
+                    if isinstance(tk.get("bbox"), (list, tuple)) and len(tk["bbox"]) >= 4
+                    and abs((tk["bbox"][1] + tk["bbox"][3] / 2.0) - icy) <= max(24.0, ih * 0.9)
+                    and tk["bbox"][0] >= ix - 20
+                ]
+                has_qty = any(re.fullmatch(r"QTY\.?", str(tk.get("text") or "").strip(), re.I) for tk in row_hdrs)
+                has_part = any(re.match(r"^(?:PARTS?|DESCRIPTION|SPEC)", str(tk.get("text") or "").strip(), re.I) for tk in row_hdrs)
+                if has_qty and has_part:
+                    bom_hdr_box = _union_boxes([list(tk["bbox"]) for tk in row_hdrs])
+                    break
+        if bom_hdr_box is not None:
+            hx, hy, hw, hh = bom_hdr_box
+            col_x0 = max(0, hx - 60)
+            col_x1 = min(W, max(hx + hw + 120, int(0.98 * W)) if hx > 0.55 * W else hx + hw + 120)
+            top_y = hy
+            bom_rows = [
+                tk for tk in active_tokens
+                if isinstance(tk.get("bbox"), (list, tuple)) and len(tk["bbox"]) >= 4
+                and tk["bbox"][1] < hy
+                and tk["bbox"][0] >= col_x0 - 20
+                and (tk["bbox"][0] + tk["bbox"][2]) <= col_x1 + 20
+            ]
+            bom_rows.sort(key=lambda z: z["bbox"][1], reverse=True)
+            for br in bom_rows:
+                bry1 = br["bbox"][1] + br["bbox"][3]
+                if top_y - bry1 <= max(260, int(0.14 * H)):
+                    top_y = min(top_y, br["bbox"][1])
+                else:
+                    break
+            bom_box = [col_x0, max(0, top_y - 24), max(20, col_x1 - col_x0), min(H, hy + hh + 60) - max(0, top_y - 24)]
+            if bom_box[3] >= 120:
+                extra_excluded_tables.append({"bbox": bom_box, "label": "BOM / PARTS LIST TABLE"})
+                _known_excl.append(bom_box)
+
+    # Fallback global scan for general tolerance statements when title-block / notes extraction missed them
+    # (e.g. '±0.1 UNLESS STATED' on DraftForge 075, 'GB/T 1804-2000-m级' / '1184-K' on GB/T 002).
+    if not (metadata.get("general_tolerance") or {}).get("iso_class") and not (metadata.get("general_tolerance") or {}).get("place_tolerances") and not (metadata.get("general_tolerance") or {}).get("range_tolerances") and (metadata.get("general_tolerance") or {}).get("default_tolerance") is None:
+        _gt_scan_rx = re.compile(
+            r"(?:±\s*(?:\d+(?:\.\d+)?|\.\d+)\s*UNLESS\s+(?:OTHERWISE\s+)?STATED"
+            r"|GB\s*/?\s*T\s*(?:1804|1184)[^\n;,]{0,20}"
+            r"|\b(?:1804|1184)\s*[-–]\s*(?:(?:19|20)\d{2}\s*[-–]\s*)?[FMCVHKL]\s*级?"
+            r"|ISO\s*2768\s*[-–:/\s]*[FMCV][HKLT]?"
+            r"|DIN\s*(?:ISO\s*)?7168\s*[-–:/\s]*[FMCVG][STUW]?"
+            r"|JIS\s*B\s*0405\s*[-–:/\s]*[FMCV])",
+            re.I,
+        )
+        gt_hits: list[str] = []
+        for tk in active_tokens:
+            tt = str(tk.get("text") or "").strip()
+            for mh in _gt_scan_rx.findall(tt):
+                ms = str(mh).strip()
+                if re.match(r"^(?:1804|1184)\b", ms):
+                    ms = "GB/T " + ms
+                if ms not in gt_hits:
+                    gt_hits.append(ms)
+        if not gt_hits:
+            for ln in (lines or []):
+                lt = str(ln.get("text") or "").strip()
+                for mh in _gt_scan_rx.findall(lt):
+                    ms = str(mh).strip()
+                    if re.match(r"^(?:1804|1184)\b", ms):
+                        ms = "GB/T " + ms
+                    if ms not in gt_hits:
+                        gt_hits.append(ms)
+        if gt_hits:
+            merged_raw = " ; ".join(gt_hits)
+            parsed_scan_gt = parse_general_tolerance(merged_raw)
+            if (
+                parsed_scan_gt.standard != "Unspecified"
+                or parsed_scan_gt.iso_class
+                or parsed_scan_gt.default_tolerance is not None
+                or parsed_scan_gt.range_tolerances
+            ):
+                metadata["general_tolerance_text"] = merged_raw
+                metadata["general_tolerance"] = parsed_scan_gt.to_dict()
+                metadata["general_tolerance_status"] = "applied"
+
+    # Merge discovered range tolerance table into title-block metadata if no range/place tolerance exists yet
+    if general_tol_table is not None:
+        parsed_tbl_gt = parse_general_tolerance(general_tol_table["raw_text"])
+        if parsed_tbl_gt.range_tolerances:
+            cur_gt = metadata.get("general_tolerance") or {}
+            if not cur_gt.get("range_tolerances"):
+                merged_raw = "\n".join(p for p in (metadata.get("general_tolerance_text") or "", general_tol_table["raw_text"]) if p)
+                merged_gt = parse_general_tolerance(merged_raw)
+                metadata["general_tolerance_text"] = merged_raw
+                metadata["general_tolerance"] = merged_gt.to_dict()
+                metadata["general_tolerance_status"] = "applied"
 
     logger.info(
         "Layout analyzed (%dx%d): title_block=%s, rev_table=%s, part_table=%s, legend=%s, inner_tb=%s, inner_rev=%s, inner_notes=%s, notes=%d, views=%d (ignored_iso=%d)",
@@ -3941,6 +4209,8 @@ def analyze_layout(
         },
         "revision_table": rev_table,
         "part_table": part_table,
+        "general_tolerance_table": general_tol_table,
+        "extra_excluded_tables": extra_excluded_tables,
         "legend": legend_area,
         "notes_area": notes_info,
         "inner_frames": inner_frames,

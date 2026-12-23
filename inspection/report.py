@@ -101,6 +101,32 @@ def suggest_inspection_method(item: dict[str, Any]) -> str:
             return "Surface Plate + Dial Indicator / CMM"
         return "CMM"
 
+    # Extended specialized engineering types
+    sub_type = str(p.get("sub_type") or "").lower()
+    p_type = str(p.get("type") or "").lower()
+    if p_type == "thread":
+        return "Thread Ring / Plug Gauge"
+    if sub_type == "hardness":
+        return f"Hardness Tester ({p.get('unit') or 'HRC/HV/HBW'})"
+    if sub_type == "case_depth":
+        return "Metallurgical Cut / Micro-Hardness Traverse"
+    if sub_type == "weld":
+        return "Weld Fillet Gauge / Visual / NDT"
+    if sub_type == "iso_fit":
+        return "Go/No-Go Plug or Ring Gauge / Bore Micrometer"
+    if sub_type in ("taper", "slope", "morse_taper", "draft_angle"):
+        return "Sine Bar / Optical Comparator / Taper Gauge"
+    if sub_type in ("arc_length", "chord_length"):
+        return "Optical Comparator / CMM"
+    if sub_type in ("slot", "keyway", "groove", "undercut", "knurl"):
+        return "Digital Caliper / Optical Comparator / Feature Gauge"
+    if sub_type == "sheet_metal_bend":
+        return "Digital Protractor / Bend Fixture / CMM"
+    if sub_type == "edge_break":
+        return "Optical Comparator / Edge-Break Gauge"
+    if sub_type == "generic_callout":
+        return "CMM / Verify Inspection Method"
+
     # Linear / diameter / depth
     nom = p.get("nominal")
     unit = str(p.get("unit") or "mm").lower()
@@ -129,6 +155,9 @@ def _row_type_label(item: dict[str, Any]) -> str:
     p = item.get("parsed") or {}
     if p.get("is_reference") or p.get("kind") == "REFERENCE":
         return "reference"
+    sub_type = str(p.get("sub_type") or "").strip().lower()
+    if sub_type:
+        return sub_type
     if cls == "gdt_frame":
         char_g = p.get("characteristic")
         if not char_g or str(char_g).lower() == "unknown":

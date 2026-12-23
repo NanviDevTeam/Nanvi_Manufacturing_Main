@@ -1,0 +1,25 @@
+{
+  "src": "https://datasets-server.huggingface.co/cached-assets/CLARKBENHAM/nist-gdt-pmi-vlm-benchmark/--/5d38ab3f4d2565bf19be23747c3352602df732f2/--/default/validation/150/image/image.jpg?Expires=1797940787&Signature=DdN4WqD7~ZP1DDlUw5Z53YaYARir1y2yn~CssfxhN6htnVA0zOuMqu0cdQFR9MuqxQq4JNgDc2AbOpHGwgu9RRdksr5zfHFap9CcUfzQVRbIz1~1Ai447XcSJUALTKTLLBEe6GPZVSvOMh4tVg2T~58SNSqHDj6OOmVfSRdQre7avKLTcl3MmpIXjL54K1MSJN8XZ1hO-NqB9K6i6E~WXZiUCdj9pLPhP3FpJ~YqUTNGE2IX8oiKOREHeJtjzkIXQAszrXGXlhPzupc1JHsmtXtD2OrKp377nlQBOUoJn7BPvj4gc~4GBupsSnLGUG7n9T0tOEDES11--VVtVsSueQ__&Key-Pair-Id=K3C0L9WB6U5DUC",
+  "assembly": "FTC-09",
+  "assembly_id": 9,
+  "page_id": 1,
+  "source_url": "https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0",
+  "standard_edition": "ASME Y14.5M-1994; ASME Y14.41-2003",
+  "page_answer_choices": [
+    "2X\u2300.234 \u00b1.008",
+    "3X \u2300.250 +.003/-.000",
+    "4X .03 \u00b1.01 X .03 \u00b1.01",
+    "Datum Feature Symbol A",
+    "Datum Feature Symbol B",
+    "Datum Feature Symbol C",
+    "Flatness .01",
+    "Perpendicularity \u2300.016| A",
+    "Position \u2300.016|A| B",
+    "Position \u2300.016\u24c2|A|B|C",
+    "Position \u2300.050 \u24c5.260|A|B|C\nPosition \u2300.010 \u24c5.260|A",
+    "Position \u2300.050\u24c5 .260|A|B|C\nPosition \u2300.010\u24c5 .260|A",
+    "Profile Surface .05|A|B|C\nAll Around",
+    "\u2300.234 \u00b1.008"
+  ],
+  "n_page_elements": 16
+}

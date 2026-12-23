@@ -202,7 +202,7 @@ def export_as9102_excel(
         sheet_lbl = f"{int(it.get('sheet') or it.get('page') or 1)} of {sheet_count}"
         zone_lbl = str(it.get("zone") or "")
         desig = _char_designator(it)
-        char_type = str(p.get("type") or cls.replace("_dim", "") or cat)
+        char_type = str(p.get("sub_type") or p.get("type") or cls.replace("_dim", "") or cat)
         qty = int(p.get("qty") or 1)
         raw_txt = str(it.get("original_value") or it.get("raw_text") or it.get("text") or "")
 

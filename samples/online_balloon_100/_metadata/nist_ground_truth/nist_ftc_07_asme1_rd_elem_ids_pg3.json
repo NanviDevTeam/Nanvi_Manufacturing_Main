@@ -1,0 +1,17 @@
+{
+  "src": "https://datasets-server.huggingface.co/cached-assets/CLARKBENHAM/nist-gdt-pmi-vlm-benchmark/--/5d38ab3f4d2565bf19be23747c3352602df732f2/--/default/validation/92/image/image.jpg?Expires=1797940785&Signature=ws11oI1p-plWditpiFkwCxc6VPzwnTUW41~bFJdB1ufP-CoWd-56-TLn5DtYLAKkt18IhAPjpb-tASaHzyJSa61QmG58-m6gqXQV1d83ltr2v-pGehNIqZVRL9i3JYCwsBA6Za~WAWx59BOL5PBJOIT~Qd4ABSIq2cDnjBZF1bfiiYY3UdFfi1A7FKc2Y5HKAcY6a6S1PXAq-EKf6arE6JNirJ5z5AHvmlS2PR~VdMPlHx0d0ZeeTKgB9oQ199TGfr4AzjdTnKPjdxrOQrogWz3BQD~drYWKEK2KgyVe2xNSG29CD79-nyqC4p5qiry1nQ1bWLYSIC1heLBWCInFlQ__&Key-Pair-Id=K3C0L9WB6U5DUC",
+  "assembly": "FTC-07",
+  "assembly_id": 7,
+  "page_id": 3,
+  "source_url": "https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0",
+  "standard_edition": "ASME Y14.5M-1994; ASME Y14.41-2003",
+  "page_answer_choices": [
+    "2X \u2300.594 +.012/-.002",
+    "4 COPLANAR SURFACES",
+    "Datum Feature Symbol E",
+    "Position \u2300.040\u24c2|\u2300.045\nMAX|A|B|C",
+    "Profile Surface .070|A|B|C\nProfile Surface .015|A",
+    "SIM REQT"
+  ],
+  "n_page_elements": 8
+}

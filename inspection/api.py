@@ -322,6 +322,9 @@ def _project_settings(data: dict[str, Any] | None) -> dict[str, str]:
     bshape = str(raw.get("badge_shape") or "auto_cls").strip().lower()
     if bshape not in ("auto_cls", "endcaps", "capsule"):
         bshape = "auto_cls"
+    upref = str(raw.get("unit_preference") or "auto").strip().lower()
+    if upref not in ("auto", "mm", "in"):
+        upref = "auto"
     return {
         "numbering_order": order,
         "unballooned_dimensions": unb,
@@ -329,6 +332,7 @@ def _project_settings(data: dict[str, Any] | None) -> dict[str, str]:
         "balloon_mode": bmode,
         "balloon_style": bstyle,
         "badge_shape": bshape,
+        "unit_preference": upref,
         "dim_color": _clean_hex_color(raw.get("dim_color"), "#1d4ed8"),
         "gdt_color": _clean_hex_color(raw.get("gdt_color"), "#0f766e"),
         "ref_color": _clean_hex_color(raw.get("ref_color"), "#475569"),
@@ -336,7 +340,7 @@ def _project_settings(data: dict[str, Any] | None) -> dict[str, str]:
     }
 
 
-_INSPECTION_PIPELINE_VERSION = 55
+_INSPECTION_PIPELINE_VERSION = 57
 _ROWS_SCHEMA_VERSION = 3
 _INSPECTION_BUILDER_VERSION = 29
 
@@ -469,8 +473,10 @@ def _ensure_project_inspection(db: Session, pid: str, *, force: bool = False, se
             pg.callouts,
             layout,
             embedded_images=pg.embedded_images,
+            vector_segments=getattr(pg, "vector_segments", None),
             project_id=pid,
             budget=budget,
+            preferred_unit=None if saved_settings["unit_preference"] == "auto" else saved_settings["unit_preference"],
         )
         assoc = associate_characteristics(
             pg.gray_image,
@@ -740,6 +746,7 @@ class InspectionSettingsBody(BaseModel):
     balloon_mode: Optional[str] = None
     balloon_style: Optional[str] = None
     badge_shape: Optional[str] = None
+    unit_preference: Optional[str] = None
     dim_color: Optional[str] = None
     gdt_color: Optional[str] = None
     ref_color: Optional[str] = None
@@ -756,6 +763,7 @@ def _apply_inspection_settings(
     balloon_mode: Optional[str] = None,
     balloon_style: Optional[str] = None,
     badge_shape: Optional[str] = None,
+    unit_preference: Optional[str] = None,
     dim_color: Optional[str] = None,
     gdt_color: Optional[str] = None,
     ref_color: Optional[str] = None,
@@ -797,6 +805,11 @@ def _apply_inspection_settings(
             if bsh_clean not in ("auto_cls", "endcaps", "capsule"):
                 raise HTTPException(status_code=422, detail="badge_shape must be 'auto_cls', 'endcaps', or 'capsule'")
             updated["badge_shape"] = bsh_clean
+        if unit_preference is not None:
+            up_clean = str(unit_preference).strip().lower()
+            if up_clean not in ("auto", "mm", "in"):
+                raise HTTPException(status_code=422, detail="unit_preference must be 'auto', 'mm', or 'in'")
+            updated["unit_preference"] = up_clean
         for c_key, c_val in (
             ("dim_color", dim_color),
             ("gdt_color", gdt_color),
@@ -819,12 +832,26 @@ def _apply_inspection_settings(
                 updated["numbering_order"] != cur["numbering_order"]
                 or updated["unballooned_dimensions"] != cur["unballooned_dimensions"]
                 or updated["balloon_mode"] != cur["balloon_mode"]
+                or updated["unit_preference"] != cur["unit_preference"]
             )
             visual_changed = any(
                 updated[k] != cur[k]
                 for k in ("balloon_style", "badge_shape", "dim_color", "gdt_color", "ref_color", "review_color")
             )
             if gray is not None and assoc_changed:
+                if updated["unit_preference"] != cur["unit_preference"]:
+                    _pref_u = None if updated["unit_preference"] == "auto" else updated["unit_preference"]
+                    _det_u = detect_items(
+                        gray,
+                        data.get("tokens") or [],
+                        [],
+                        layout,
+                        project_id=pid,
+                        preferred_unit=_pref_u,
+                    )
+                    raw_items = _det_u["items"]
+                    comp = _det_u.get("completeness") or comp
+                    data.setdefault("drawing_info", {})["preferred_unit"] = _det_u.get("preferred_unit")
                 assoc = associate_characteristics(
                     gray,
                     raw_items,
@@ -899,6 +926,7 @@ def update_inspection_settings(
         balloon_mode=body.balloon_mode,
         balloon_style=body.balloon_style,
         badge_shape=body.badge_shape,
+        unit_preference=body.unit_preference,
         dim_color=body.dim_color,
         gdt_color=body.gdt_color,
         ref_color=body.ref_color,
@@ -2506,6 +2534,611 @@ def mark_item_human_verified(
         data["export_gate"] = gate
         data = _render_and_save_reports(pid, p, data)
     return _public_response(pid, data)
+
+
+def _render_overlay_and_save_state(
+    pid: str,
+    p: DrawingProject,
+    state_data: dict[str, Any],
+) -> dict[str, Any]:
+    """Fast overlay-only save used during interactive batch rescans.
+
+    Avoids regenerating Excel / LibreOffice PDF / AS9102 / printable PDF on every click
+    while keeping `overlay.png`, `rows`, and `inspection_state.json` 100% up to date.
+    """
+    with _project_lock(pid):
+        out_dir = _inspection_dir(pid)
+        sheet_path = out_dir / "sheet_gray.png"
+        gray = cv2.imread(str(sheet_path), cv2.IMREAD_GRAYSCALE) if sheet_path.is_file() else None
+        val_result = state_data["validated"]
+        layout = state_data["layout"]
+        overlay_path = out_dir / "overlay.png"
+        if gray is not None:
+            tmp_ov = out_dir / f".overlay.{uuid.uuid4().hex}.tmp.png"
+            try:
+                cur_cfg = _project_settings(state_data)
+                render_debug_overlay(
+                    gray,
+                    val_result,
+                    layout=layout,
+                    out_path=tmp_ov,
+                    title=f"{p.drawing_name} | Inspection Review ({len(val_result.get('characteristics', []))} chars)",
+                    settings=cur_cfg,
+                )
+                _atomic_replace(tmp_ov, overlay_path)
+            except Exception:
+                tmp_ov.unlink(missing_ok=True)
+                raise
+        state_data["rows"] = build_report_rows(val_result, layout)
+        state_data["rows_schema_version"] = _ROWS_SCHEMA_VERSION
+        state_data["reports_stale"] = True
+        state_data["updated_at"] = dt.datetime.now(dt.timezone.utc).isoformat()
+        _atomic_write_text(
+            out_dir / "inspection_state.json",
+            json.dumps(state_data, ensure_ascii=False, default=str),
+        )
+        return state_data
+
+
+class RescanRegionBody(BaseModel):
+    bbox: list[int]
+    use_multi_angle: bool = True
+    fast_mode: bool = True
+    generate_reports: bool = False
+
+
+class RescanRegionsBody(BaseModel):
+    bboxes: list[list[int]]
+    use_multi_angle: bool = True
+    fast_mode: bool = True
+    generate_reports: bool = False
+
+
+@router.post("/projects/{pid}/rescan-region")
+def rescan_project_region(
+    pid: str,
+    body: RescanRegionBody,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Re-extract and replace ONLY the balloons/values inside a user-drawn box."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    if not body.bbox or len(body.bbox) < 4:
+        raise HTTPException(status_code=422, detail="bbox must contain [x, y, w, h]")
+    from inspection.rescanner import merge_rescanned_region, rescan_region_items
+    from inspection.sheet_zones import count_unresolved_critical_flags
+
+    with _project_lock(pid):
+        p, data = _ensure_project_inspection(db, pid, sess=sess)
+        out_dir = _inspection_dir(pid)
+        gray_p = out_dir / "sheet_gray.png"
+        gray = cv2.imread(str(gray_p), cv2.IMREAD_GRAYSCALE) if gray_p.is_file() else None
+        if gray is None:
+            raise HTTPException(status_code=404, detail="Drawing sheet image not found")
+        cur_cfg = _project_settings(data)
+        pref_u = None if cur_cfg.get("unit_preference") in (None, "auto") else cur_cfg.get("unit_preference")
+        cur_val = data.get("validated") or {}
+        cur_di = data.get("drawing_info") or {}
+        scan_res = rescan_region_items(
+            gray,
+            body.bbox,
+            existing_tokens=data.get("tokens") or [],
+            existing_balloons=cur_val.get("balloons") or [],
+            layout=data.get("layout") or {},
+            page_kind=cur_di.get("page_kind"),
+            preferred_unit=pref_u,
+            use_multi_angle=bool(body.use_multi_angle),
+            fast_escalate=bool(body.fast_mode),
+            project_id=pid,
+        )
+        val, merge_summary = merge_rescanned_region(
+            cur_val,
+            scan_res["items"],
+            scan_res["bbox"],
+            has_existing_balloons=bool(cur_val.get("has_existing_balloons")),
+            discovered_balloons=scan_res.get("discovered_balloons") or [],
+        )
+        gate = count_unresolved_critical_flags(val)
+        val["export_gate"] = gate
+        if isinstance(val.get("verification"), dict):
+            val["verification"]["export_gate"] = gate
+        data["validated"] = val
+        data["export_gate"] = gate
+        summary = {
+            **merge_summary,
+            "angles_run": scan_res["angles_run"],
+            "engines_used": scan_res.get("engines_used") or [],
+            "masked_balloons": scan_res.get("masked_balloons", 0),
+            "used_vector_tokens": scan_res["used_vector_tokens"],
+            "token_count": scan_res["token_count"],
+            "skipped_too_large": bool(scan_res.get("skipped_too_large")),
+            "items_text": [str(it.get("text") or "") for it in scan_res["items"]],
+        }
+        data.setdefault("audit_events", []).append(
+            {
+                "action": "rescan_region",
+                "bbox": scan_res["bbox"],
+                "removed_count": summary["removed_count"],
+                "added_count": summary["added_count"],
+                "assigned_balloons": summary["assigned_balloons"],
+            }
+        )
+        data = _render_and_save_reports(pid, p, data) if body.generate_reports else _render_overlay_and_save_state(pid, p, data)
+    resp = _public_response(pid, data)
+    resp["rescan_summary"] = summary
+    return resp
+
+
+@router.post("/projects/{pid}/rescan-regions")
+def rescan_project_regions_batch(
+    pid: str,
+    body: RescanRegionsBody,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Batch rescan multiple user-drawn boxes in ONE request and rebuild overlay/reports once."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    valid_boxes = [b for b in (body.bboxes or []) if isinstance(b, list) and len(b) >= 4]
+    if not valid_boxes:
+        raise HTTPException(status_code=422, detail="bboxes must contain at least one [x, y, w, h] box")
+    from inspection.rescanner import merge_rescanned_region, rescan_region_items
+    from inspection.sheet_zones import count_unresolved_critical_flags
+
+    t0 = time.perf_counter()
+    with _project_lock(pid):
+        p, data = _ensure_project_inspection(db, pid, sess=sess)
+        out_dir = _inspection_dir(pid)
+        gray_p = out_dir / "sheet_gray.png"
+        gray = cv2.imread(str(gray_p), cv2.IMREAD_GRAYSCALE) if gray_p.is_file() else None
+        if gray is None:
+            raise HTTPException(status_code=404, detail="Drawing sheet image not found")
+        cur_cfg = _project_settings(data)
+        pref_u = None if cur_cfg.get("unit_preference") in (None, "auto") else cur_cfg.get("unit_preference")
+        cur_val = data.get("validated") or {}
+        cur_di = data.get("drawing_info") or {}
+        has_pre = bool(cur_val.get("has_existing_balloons"))
+        tokens = data.get("tokens") or []
+        layout = data.get("layout") or {}
+
+        per_box: list[dict[str, Any]] = []
+        total_added = 0
+        total_removed = 0
+        all_assigned: list[Any] = []
+        all_skipped_unballooned: list[str] = []
+        for idx, bx in enumerate(valid_boxes, start=1):
+            try:
+                scan_res = rescan_region_items(
+                    gray,
+                    bx,
+                    existing_tokens=tokens,
+                    existing_balloons=cur_val.get("balloons") or [],
+                    layout=layout,
+                    page_kind=cur_di.get("page_kind"),
+                    preferred_unit=pref_u,
+                    use_multi_angle=bool(body.use_multi_angle),
+                    fast_escalate=bool(body.fast_mode),
+                    project_id=pid,
+                )
+                cur_val, merge_summary = merge_rescanned_region(
+                    cur_val,
+                    scan_res["items"],
+                    scan_res["bbox"],
+                    has_existing_balloons=has_pre,
+                    discovered_balloons=scan_res.get("discovered_balloons") or [],
+                )
+                box_sm = {
+                    **merge_summary,
+                    "box_index": idx,
+                    "mode": scan_res.get("mode", "dimension"),
+                    "skipped_too_large": bool(scan_res.get("skipped_too_large")),
+                    "engines_used": scan_res.get("engines_used") or [],
+                    "items_text": [str(it.get("text") or "") for it in scan_res["items"]],
+                }
+                total_added += int(box_sm.get("added_count") or 0)
+                total_removed += int(box_sm.get("removed_count") or 0)
+                all_assigned.extend(box_sm.get("assigned_balloons") or [])
+                all_skipped_unballooned.extend(box_sm.get("skipped_unballooned") or [])
+                data.setdefault("audit_events", []).append(
+                    {
+                        "action": "rescan_region",
+                        "bbox": scan_res["bbox"],
+                        "removed_count": box_sm["removed_count"],
+                        "added_count": box_sm["added_count"],
+                        "assigned_balloons": box_sm["assigned_balloons"],
+                    }
+                )
+                per_box.append(box_sm)
+            except Exception as exc:
+                per_box.append({"box_index": idx, "bbox": bx, "error": str(exc), "added_count": 0, "removed_count": 0})
+
+        gate = count_unresolved_critical_flags(cur_val)
+        cur_val["export_gate"] = gate
+        if isinstance(cur_val.get("verification"), dict):
+            cur_val["verification"]["export_gate"] = gate
+        data["validated"] = cur_val
+        data["export_gate"] = gate
+        data = _render_and_save_reports(pid, p, data) if body.generate_reports else _render_overlay_and_save_state(pid, p, data)
+
+    resp = _public_response(pid, data)
+    resp["rescan_batch_summary"] = {
+        "box_count": len(valid_boxes),
+        "total_added": total_added,
+        "total_removed": total_removed,
+        "assigned_balloons": all_assigned,
+        "skipped_unballooned": all_skipped_unballooned,
+        "elapsed_seconds": round(time.perf_counter() - t0, 2),
+        "reports_rebuilt": bool(body.generate_reports),
+        "boxes": per_box,
+    }
+    return resp
+
+
+def _crop_to_data_url(gray: np.ndarray, bbox: list[int], max_w: int = 340) -> str:
+    import base64
+
+    sh, sw = gray.shape[:2]
+    x, y, w, h = [int(round(float(v))) for v in bbox[:4]]
+    x0, y0 = max(0, x - 6), max(0, y - 6)
+    x1, y1 = min(sw, x + max(4, w) + 6), min(sh, y + max(4, h) + 6)
+    crop = gray[y0:y1, x0:x1]
+    if crop.size == 0:
+        return ""
+    if crop.shape[1] > max_w:
+        scale = float(max_w) / float(crop.shape[1])
+        crop = cv2.resize(crop, (max_w, max(20, int(round(crop.shape[0] * scale)))), interpolation=cv2.INTER_AREA)
+    ok, buf = cv2.imencode(".png", crop)
+    if not ok:
+        return ""
+    return "data:image/png;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+
+def _cls_to_ui_type(cls: str, parsed: dict[str, Any] | None = None) -> str:
+    c = str(cls or "").lower()
+    if c == "gdt_frame":
+        return "gdt:frame"
+    if c in ("diameter_dim", "diameter"):
+        return "diameter"
+    if c in ("radius_dim", "radius"):
+        return "radius"
+    if c in ("angle_dim", "angle"):
+        return "angle"
+    if c in ("chamfer_dim", "chamfer"):
+        return "chamfer"
+    if c == "surface_finish":
+        return "surface_finish"
+    if c == "note":
+        return "note"
+    if c == "reference":
+        return "reference"
+    return "linear"
+
+
+def _ui_type_to_cls(ui_type: str) -> str:
+    t = str(ui_type or "linear").lower().strip()
+    if t.startswith("gdt"):
+        return "gdt_frame"
+    return {
+        "diameter": "diameter_dim",
+        "radius": "radius_dim",
+        "angle": "angle_dim",
+        "chamfer": "chamfer_dim",
+        "surface_finish": "surface_finish",
+        "note": "note",
+        "reference": "reference",
+    }.get(t, "linear_dim")
+
+
+class RescanApplyItem(BaseModel):
+    balloon_number: Optional[str] = ""
+    value: str
+    type: str = "linear"
+    bbox: list[int]
+    balloon_bbox: Optional[list[int]] = None
+
+
+class RescanApplyBox(BaseModel):
+    bbox: list[int]
+    items: list[RescanApplyItem] = []
+    discovered_balloons: list[dict[str, Any]] = []
+
+
+class RescanApplyBody(BaseModel):
+    boxes: list[RescanApplyBox]
+    generate_reports: bool = False
+
+
+@router.post("/projects/{pid}/rescan-preview")
+def rescan_project_regions_preview(
+    pid: str,
+    body: RescanRegionsBody,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """100% offline preview: scan queued boxes and return ALL candidates + thumbnails WITHOUT modifying state."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    valid_boxes = [b for b in (body.bboxes or []) if isinstance(b, list) and len(b) >= 4]
+    if not valid_boxes:
+        raise HTTPException(status_code=422, detail="bboxes must contain at least one [x, y, w, h] box")
+    from inspection.rescanner import _center_in_bbox, _pair_items_with_balloons, rescan_region_items
+
+    t0 = time.perf_counter()
+    with _project_lock(pid):
+        _, data = _ensure_project_inspection(db, pid, sess=sess)
+        out_dir = _inspection_dir(pid)
+        gray_p = out_dir / "sheet_gray.png"
+        gray = cv2.imread(str(gray_p), cv2.IMREAD_GRAYSCALE) if gray_p.is_file() else None
+        if gray is None:
+            raise HTTPException(status_code=404, detail="Drawing sheet image not found")
+        cur_cfg = _project_settings(data)
+        pref_u = None if cur_cfg.get("unit_preference") in (None, "auto") else cur_cfg.get("unit_preference")
+        cur_val = data.get("validated") or {}
+        cur_di = data.get("drawing_info") or {}
+        has_pre = bool(cur_val.get("has_existing_balloons"))
+        tokens = data.get("tokens") or []
+        layout = data.get("layout") or {}
+        existing_bals = cur_val.get("balloons") or []
+        existing_chars = cur_val.get("characteristics") or []
+
+        preview_boxes: list[dict[str, Any]] = []
+        for idx, bx in enumerate(valid_boxes, start=1):
+            bx_t0 = time.perf_counter()
+            scan_res = rescan_region_items(
+                gray,
+                bx,
+                existing_tokens=tokens,
+                existing_balloons=existing_bals,
+                layout=layout,
+                page_kind=cur_di.get("page_kind"),
+                preferred_unit=pref_u,
+                use_multi_angle=bool(body.use_multi_angle),
+                fast_escalate=bool(body.fast_mode),
+                use_vlm_fallback=False,
+                project_id=pid,
+            )
+            clamped = scan_res["bbox"]
+            disc_bals = list(scan_res.get("discovered_balloons") or [])
+            # Build effective in-box balloons (discovered/split + existing inside box).
+            if disc_bals:
+                in_box_bals = [dict(b) for b in disc_bals]
+            else:
+                in_box_bals = [
+                    dict(b)
+                    for b in existing_bals
+                    if b.get("balloon_number") not in (None, "") and _center_in_bbox(b.get("bbox"), clamped, pad=6.0)
+                ]
+            # Existing replaced chars inside box (for unballooned or tight single-value boxes).
+            in_box_chars = sorted(
+                [c for c in existing_chars if _center_in_bbox(c.get("bbox"), clamped, pad=4.0)],
+                key=lambda x: str(x.get("balloon_number") or "zzz"),
+            )
+
+            items = list(scan_res.get("items") or [])
+            pairs, _ = _pair_items_with_balloons(items, in_box_bals) if in_box_bals else ({}, items)
+            fallback_pool = [
+                c.get("balloon_number")
+                for c in in_box_chars
+                if c.get("balloon_number") not in (None, "")
+            ]
+            # Deduplicate fallback pool preserving order
+            seen_fb: set[str] = set()
+            fb_unique = []
+            for bn in fallback_pool:
+                if str(bn) not in seen_fb:
+                    seen_fb.add(str(bn))
+                    fb_unique.append(bn)
+
+            suggested: list[dict[str, Any]] = []
+            for i_idx, it in enumerate(items):
+                b = pairs.get(i_idx)
+                bal_num = ""
+                bal_bb = None
+                unmatched = False
+                if b is not None:
+                    bal_num = str(b.get("balloon_number") or "")
+                    if isinstance(b.get("bbox"), (list, tuple)) and len(b["bbox"]) >= 4:
+                        bal_bb = [int(round(float(v))) for v in b["bbox"][:4]]
+                elif fb_unique:
+                    bal_num = str(fb_unique.pop(0))
+                else:
+                    unmatched = True
+                suggested.append(
+                    {
+                        "id": str(it.get("id") or f"prev_{idx}_{i_idx + 1}"),
+                        "balloon_number": bal_num,
+                        "value": str(it.get("text") or ""),
+                        "type": _cls_to_ui_type(str(it.get("cls") or ""), it.get("parsed")),
+                        "cls": str(it.get("cls") or "linear_dim"),
+                        "bbox": [int(round(float(v))) for v in (it.get("bbox") or clamped)[:4]],
+                        "balloon_bbox": bal_bb,
+                        "confidence": round(float(it.get("confidence") or 0.0), 3),
+                        "consensus_votes": int(it.get("consensus_votes") or 1),
+                        "unmatched": unmatched,
+                    }
+                )
+
+            preview_boxes.append(
+                {
+                    "box_index": idx,
+                    "bbox": clamped,
+                    "mode": scan_res.get("mode", "dimension"),
+                    "engines_used": scan_res.get("engines_used") or [],
+                    "elapsed_seconds": round(time.perf_counter() - bx_t0, 2),
+                    "skipped_too_large": bool(scan_res.get("skipped_too_large")),
+                    "crop_data_url": "" if scan_res.get("skipped_too_large") else _crop_to_data_url(gray, clamped),
+                    "in_box_balloons": [
+                        {"balloon_number": str(b.get("balloon_number")), "bbox": b.get("bbox")}
+                        for b in in_box_bals
+                        if b.get("balloon_number") not in (None, "")
+                    ],
+                    "discovered_balloons": disc_bals,
+                    "suggested_items": suggested,
+                }
+            )
+
+    return {
+        "has_existing_balloons": has_pre,
+        "elapsed_seconds": round(time.perf_counter() - t0, 2),
+        "boxes": preview_boxes,
+    }
+
+
+@router.post("/projects/{pid}/rescan-apply")
+def rescan_project_regions_apply(
+    pid: str,
+    body: RescanApplyBody,
+    request: Request = None,
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Apply user-reviewed/edited Rescan Preview items directly (zero silent drops!)."""
+    sess = _insp_session(request, db)
+    _require_insp_step(sess, 4)
+    if not body.boxes:
+        raise HTTPException(status_code=422, detail="boxes must not be empty")
+    from inspection.parser import parse_dimension, parse_gdt_frame
+    from inspection.rescanner import _center_in_bbox
+    from inspection.sheet_zones import count_unresolved_critical_flags
+
+    with _project_lock(pid):
+        p, data = _ensure_project_inspection(db, pid, sess=sess)
+        cur_cfg = _project_settings(data)
+        def_u = "in" if cur_cfg.get("unit_preference") == "in" else str((((data.get("layout") or {}).get("title_block") or {}).get("metadata") or {}).get("units") or "mm")
+        cur_val = dict(data.get("validated") or {})
+        chars = list(cur_val.get("characteristics") or [])
+        refs = list(cur_val.get("reference_items") or [])
+        notes = list(cur_val.get("notes") or [])
+        balloons = [dict(b) for b in (cur_val.get("balloons") or [])]
+
+        total_added = 0
+        total_removed = 0
+        all_assigned: list[Any] = []
+
+        for bx_idx, bx in enumerate(body.boxes, start=1):
+            rb = [int(round(float(v))) for v in bx.bbox[:4]]
+            if bx.discovered_balloons:
+                kept_bals = [b for b in balloons if not _center_in_bbox(b.get("bbox"), rb, pad=6.0)]
+                balloons = kept_bals + [dict(db_item) for db_item in bx.discovered_balloons]
+
+            clean_items = [it for it in (bx.items or []) if str(it.value or "").strip()]
+            if not clean_items:
+                # Never wipe existing items if user left a box empty in preview.
+                continue
+
+            # Remove only items centered inside this box (plus exact stale `linked_to_id` for balloons we're updating).
+            in_box_bals = [b for b in balloons if _center_in_bbox(b.get("bbox"), rb, pad=6.0)]
+            bal_by_num = {str(b.get("balloon_number")): b for b in in_box_bals if b.get("balloon_number") not in (None, "")}
+            stale_links = {
+                str(bal_by_num[str(it.balloon_number).strip()].get("linked_to_id"))
+                for it in clean_items
+                if str(it.balloon_number or "").strip() in bal_by_num
+                and bal_by_num[str(it.balloon_number).strip()].get("linked_to_id")
+            }
+
+            removed_here: list[dict[str, Any]] = []
+            kept_chars: list[dict[str, Any]] = []
+            for c in chars:
+                if _center_in_bbox(c.get("bbox"), rb, pad=4.0) or (c.get("id") and str(c.get("id")) in stale_links):
+                    removed_here.append(c)
+                else:
+                    kept_chars.append(c)
+            chars = kept_chars
+            refs = [r for r in refs if not _center_in_bbox(r.get("bbox"), rb, pad=4.0)]
+            notes = [n for n in notes if not _center_in_bbox(n.get("bbox"), rb, pad=4.0)]
+            total_removed += len(removed_here)
+
+            box_assigned: list[Any] = []
+            for i_idx, it in enumerate(clean_items, start=1):
+                val_txt = str(it.value).strip()
+                ui_type = str(it.type or "linear").strip()
+                cls = _ui_type_to_cls(ui_type)
+                bn_raw = str(it.balloon_number or "").strip()
+                bn: Any = int(bn_raw) if bn_raw.isdigit() else (bn_raw if bn_raw else None)
+                parsed: dict[str, Any] | None = None
+                if cls == "note":
+                    parsed = {"type": "note", "text": val_txt}
+                elif cls == "gdt_frame":
+                    parsed = parse_gdt_frame(val_txt, default_unit=def_u) or {"kind": "GDT", "raw_text": val_txt, "unit": def_u}
+                else:
+                    parsed = parse_dimension(val_txt, default_unit=def_u) or {"type": ui_type, "raw_text": val_txt, "unit": def_u}
+                item_id = f"rescan_{rb[0]}_{rb[1]}_{bx_idx}_{i_idx}"
+                matched_bal = bal_by_num.get(bn_raw) if bn_raw else None
+                bal_bb = (
+                    [int(round(float(v))) for v in it.balloon_bbox[:4]]
+                    if isinstance(it.balloon_bbox, list) and len(it.balloon_bbox) >= 4
+                    else ([int(round(float(v))) for v in matched_bal["bbox"][:4]] if matched_bal and isinstance(matched_bal.get("bbox"), list) and len(matched_bal["bbox"]) >= 4 else None)
+                )
+                new_char: dict[str, Any] = {
+                    "id": item_id,
+                    "cls": cls,
+                    "category": "note" if cls == "note" else ("reference" if cls == "reference" else "inspectable"),
+                    "bbox": [int(round(float(v))) for v in (it.bbox or rb)[:4]],
+                    "text": val_txt,
+                    "original_value": val_txt,
+                    "confidence": 0.99,
+                    "source": "rescan_region",
+                    "parsed": parsed,
+                    "balloon_number": bn,
+                    "balloon_numbers": [bn] if bn is not None else [],
+                    "balloon_source": "existing" if matched_bal is not None else ("rescan_region" if bn is not None else "not_ballooned"),
+                    "balloon_bbox": bal_bb,
+                    "rescanned_bbox": rb,
+                    "needs_review": False,
+                    "validation_flags": [],
+                    "validation_messages": ["Confirmed via offline Rescan Preview"],
+                }
+                if matched_bal is not None:
+                    matched_bal["linked_to_id"] = item_id
+                    matched_bal["association_method"] = "rescan_region"
+                chars.append(new_char)
+                total_added += 1
+                if bn is not None:
+                    box_assigned.append(bn)
+                    all_assigned.append(bn)
+
+            data.setdefault("audit_events", []).append(
+                {
+                    "action": "rescan_apply",
+                    "bbox": rb,
+                    "removed_count": len(removed_here),
+                    "added_count": len(clean_items),
+                    "assigned_balloons": box_assigned,
+                }
+            )
+
+        cur_val["characteristics"] = chars
+        cur_val["reference_items"] = refs
+        cur_val["notes"] = notes
+        cur_val["balloons"] = balloons
+        cur_val["all_items"] = list(chars) + list(refs) + list(notes)
+        if isinstance(cur_val.get("validation_summary"), dict):
+            vs = dict(cur_val["validation_summary"])
+            vs["total_items"] = len(cur_val["all_items"])
+            vs["needs_review_count"] = sum(1 for c in chars if c.get("needs_review"))
+            fcounts: dict[str, int] = {}
+            for c in chars:
+                for fl in c.get("validation_flags") or []:
+                    fcounts[str(fl)] = fcounts.get(str(fl), 0) + 1
+            vs["flag_counts"] = fcounts
+            cur_val["validation_summary"] = vs
+
+        gate = count_unresolved_critical_flags(cur_val)
+        cur_val["export_gate"] = gate
+        if isinstance(cur_val.get("verification"), dict):
+            cur_val["verification"]["export_gate"] = gate
+        data["validated"] = cur_val
+        data["export_gate"] = gate
+        data = _render_and_save_reports(pid, p, data) if body.generate_reports else _render_overlay_and_save_state(pid, p, data)
+
+    resp = _public_response(pid, data)
+    resp["rescan_apply_summary"] = {
+        "total_added": total_added,
+        "total_removed": total_removed,
+        "assigned_balloons": all_assigned,
+        "reports_rebuilt": bool(body.generate_reports),
+    }
+    return resp
 
 
 # BEGIN OPTIONAL TARGETED_RECHECK ROUTE (removable)

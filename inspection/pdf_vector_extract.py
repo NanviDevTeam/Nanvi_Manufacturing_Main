@@ -36,6 +36,8 @@ def decode_cad_symbol_text(text: str) -> str:
     t = re.sub(r"(?<=\d)\s*\$", "°", t)
     t = re.sub(r"(?<=\d)\s*DEG\b", "°", t, flags=re.IGNORECASE)
     t = re.sub(r"°\s*[$°]+", "°", t)
+    # CAD backtick depth glyph (e.g. "M6 ` 12" -> "M6 ↧ 12")
+    t = re.sub(r"(?<=[A-Za-z0-9Ø])\s*`\s*(?=\d|\.\d)", " ↧ ", t)
     t = re.sub(r"^([^()]*\d[^()]*?)\s*\((\d+)\s*[xX×]\)$", r"\2X \1", t.strip())
     return t
 
@@ -511,7 +513,7 @@ def extract_pdf_vector_data(
             sx0, sy0 = int(round(p0[0] * dpi_scale)), int(round(p0[1] * dpi_scale))
             sx1, sy1 = int(round(p1[0] * dpi_scale)), int(round(p1[1] * dpi_scale))
             seg_len = math.hypot(sx1 - sx0, sy1 - sy0)
-            if 6.0 <= seg_len <= 0.55 * max_dim_px:
+            if 1.5 <= seg_len <= 0.65 * max_dim_px:
                 vec_segs_px.append([sx0, sy0, sx1, sy1])
 
     meta = {

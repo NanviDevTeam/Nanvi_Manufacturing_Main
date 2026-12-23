@@ -1,0 +1,1140 @@
+/* ==========================================================================
+   NANVI EXCEL GRID ENGINE — Unified EG-F-01 Boxed Spreadsheet UI (v2.0)
+   Combines the crisp, compact EG-F-01 boxed-cell visual style (strong grid
+   borders, uniform tight rows, neat bordered inputs, tinted status boxes)
+   with full Excel-like interactions (fx bar, column letters, frozen row
+   numbers, arrow/Enter/Tab nav, fill handle, copy/paste TSV, resize, undo).
+   ========================================================================== */
+
+:root {
+  --xl-green: #0c6980;
+  --xl-green-accent: #107c41;
+  --xl-green-hdr: #dff3f0;
+  --xl-green-hdr-txt: #005062;
+  --xl-grid-border: var(--line-strong, #8a96a3);
+  --xl-grid-border-soft: #94a3b8;
+  --xl-hdr-bg: #eff4ff;
+  --xl-hdr-bg-hover: #e2e8f0;
+  --xl-hdr-txt: #0b1c30;
+  --xl-letter-bg: #e7edf5;
+  --xl-letter-txt: #475569;
+  --xl-gutter-bg: #eef2f7;
+  --xl-gutter-txt: #334155;
+  --xl-cell-bg: #ffffff;
+  --xl-cell-alt: #ffffff;
+  --xl-cell-hover: rgba(12, 105, 128, 0.04);
+  --xl-chrome-bg: #f1f5f9;
+  --xl-chrome-border: var(--line-strong, #8a96a3);
+  --xl-sel-fill: rgba(12, 105, 128, 0.10);
+  --xl-ctl-h: 26px;
+  --xl-cell-pad-y: 4px;
+  --xl-cell-pad-x: 6px;
+  --xl-gutter-w: 38px;
+  --xl-font: 'Spline Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --xl-mono: 'Geist Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+body.dark-theme {
+  --xl-green: #38bdf8;
+  --xl-green-accent: #2ea043;
+  --xl-green-hdr: #133146;
+  --xl-green-hdr-txt: #7dd3fc;
+  --xl-grid-border: #475569;
+  --xl-grid-border-soft: #334155;
+  --xl-hdr-bg: #102034;
+  --xl-hdr-bg-hover: #192d47;
+  --xl-hdr-txt: #d3e4fe;
+  --xl-letter-bg: #0c1828;
+  --xl-letter-txt: #94a3b8;
+  --xl-gutter-bg: #0c1828;
+  --xl-gutter-txt: #94a3b8;
+  --xl-cell-bg: #0b1c30;
+  --xl-cell-alt: #0b1c30;
+  --xl-cell-hover: rgba(56, 189, 248, 0.08);
+  --xl-chrome-bg: #0f2136;
+  --xl-chrome-border: #475569;
+  --xl-sel-fill: rgba(56, 189, 248, 0.14);
+}
+
+/* ==========================================================================
+   1. WORKBOOK SHELL (Sleek Formula Bar + Frozen Row Gutter + Status Bar)
+   ========================================================================== */
+.xl-sheet-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 100%;
+  border: 1px solid var(--xl-chrome-border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--xl-cell-bg);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  font-family: var(--xl-font);
+}
+
+.xl-sheet-shell:focus-within {
+  border-color: var(--xl-green);
+}
+
+/* Density modes */
+.xl-sheet-shell[data-xl-density="compact"] {
+  --xl-ctl-h: 25px;
+  --xl-cell-pad-y: 3px;
+  --xl-cell-pad-x: 5px;
+}
+.xl-sheet-shell[data-xl-density="normal"] {
+  --xl-ctl-h: 28px;
+  --xl-cell-pad-y: 4px;
+  --xl-cell-pad-x: 6px;
+}
+.xl-sheet-shell[data-xl-density="tall"] {
+  --xl-ctl-h: 36px;
+  --xl-cell-pad-y: 6px;
+  --xl-cell-pad-x: 7px;
+}
+
+/* Compact Formula Bar */
+.xl-formula-bar {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  background: var(--xl-chrome-bg);
+  border-bottom: 1px solid var(--xl-chrome-border);
+  min-height: 29px;
+  height: 29px;
+  padding: 0 6px 0 0;
+  font-size: 11.5px;
+  user-select: none;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+.xl-name-box {
+  flex: 0 0 64px !important;
+  width: 64px !important;
+  min-width: 64px !important;
+  max-width: 64px !important;
+  height: 100%;
+  border: none !important;
+  border-right: 1px solid var(--xl-grid-border-soft) !important;
+  border-radius: 0 !important;
+  background: var(--xl-cell-bg) !important;
+  color: var(--xl-hdr-txt);
+  font-family: var(--xl-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-align: center;
+  padding: 0 4px !important;
+  box-shadow: none !important;
+}
+
+.xl-name-box:focus {
+  outline: 2px solid var(--xl-green);
+  outline-offset: -2px;
+}
+
+.xl-fx-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 30px !important;
+  width: 30px !important;
+  min-width: 30px !important;
+  max-width: 30px !important;
+  height: 100%;
+  font-family: Georgia, 'Times New Roman', serif;
+  font-style: italic;
+  font-weight: 700;
+  font-size: 12.5px;
+  color: var(--xl-green-accent);
+  border-right: 1px solid var(--xl-grid-border-soft);
+  background: var(--xl-chrome-bg);
+}
+
+.xl-fx-input {
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 120px !important;
+  max-width: none !important;
+  height: 100%;
+  border: none !important;
+  border-radius: 0 !important;
+  background: var(--xl-cell-bg) !important;
+  color: var(--txt);
+  font-family: var(--xl-font);
+  font-size: 11.5px;
+  padding: 0 9px !important;
+  box-shadow: none !important;
+}
+
+.xl-fx-input:focus {
+  outline: 2px solid var(--xl-green);
+  outline-offset: -2px;
+}
+
+.xl-fx-input:disabled {
+  color: var(--mut);
+  background: var(--xl-chrome-bg) !important;
+}
+
+.xl-fx-tools {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: 6px;
+  border-left: 1px solid var(--xl-grid-border-soft);
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.xl-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  height: 21px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--xl-hdr-txt);
+  font-family: var(--xl-font);
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.xl-tool-btn:hover:not(:disabled) {
+  background: var(--xl-hdr-bg-hover);
+  border-color: var(--xl-grid-border-soft);
+}
+
+.xl-tool-btn:active:not(:disabled),
+.xl-tool-btn.active {
+  background: var(--xl-green-hdr);
+  color: var(--xl-green-hdr-txt);
+  border-color: var(--xl-green);
+}
+
+.xl-tool-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.xl-tool-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--xl-grid-border-soft);
+  margin: 0 2px;
+}
+
+/* Body container: frozen left row gutter + scrollable viewport */
+.xl-grid-body {
+  display: flex;
+  align-items: stretch;
+  position: relative;
+  width: 100%;
+  min-height: 0;
+  max-height: 580px;
+  overflow: hidden;
+  background: var(--xl-cell-bg);
+}
+
+/* Frozen Left Row Number Rail (never pushes container taller!) */
+.xl-row-gutter {
+  width: var(--xl-gutter-w);
+  min-width: var(--xl-gutter-w);
+  flex-shrink: 0;
+  background: var(--xl-gutter-bg);
+  border-right: 1px solid var(--xl-grid-border);
+  overflow: hidden;
+  position: relative;
+  z-index: 8;
+  user-select: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.xl-gutter-corner {
+  flex-shrink: 0;
+  background: var(--xl-letter-bg);
+  border-bottom: 1px solid var(--xl-grid-border);
+  position: relative;
+  cursor: pointer;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-end;
+  padding: 2px;
+}
+
+.xl-gutter-corner::after {
+  content: "";
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 0 0 8px 8px;
+  border-color: transparent transparent var(--xl-grid-border) transparent;
+}
+
+.xl-gutter-corner:hover::after {
+  border-color: transparent transparent var(--xl-green-accent) transparent;
+}
+
+.xl-gutter-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.xl-gutter-inner {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  will-change: transform;
+}
+
+.xl-rn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--xl-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--xl-gutter-txt);
+  border-bottom: 1px solid var(--xl-grid-border);
+  background: var(--xl-gutter-bg);
+  cursor: pointer;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  line-height: 1;
+}
+
+.xl-rn:hover {
+  background: var(--xl-hdr-bg-hover);
+  color: var(--xl-hdr-txt);
+}
+
+.xl-rn.xl-rn-active {
+  background: var(--xl-green-hdr);
+  color: var(--xl-green-hdr-txt);
+  font-weight: 800;
+  box-shadow: inset -2px 0 0 var(--xl-green);
+}
+
+/* Main table scroll viewport inside shell */
+.xl-grid-viewport {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  max-height: inherit;
+  overflow: auto;
+  position: relative;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
+
+/* Fill Handle & Fill Preview Overlay */
+.xl-fill-handle {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: var(--xl-green-accent);
+  border: 1.5px solid #ffffff;
+  border-radius: 1px;
+  cursor: crosshair;
+  z-index: 12;
+  display: none;
+  box-sizing: border-box;
+  box-shadow: 0 0 0 1px rgba(16, 124, 65, 0.45);
+  pointer-events: auto;
+}
+
+.xl-fill-handle:hover {
+  transform: scale(1.25);
+}
+
+.xl-fill-preview-box {
+  position: absolute;
+  border: 2px dashed var(--xl-green-accent);
+  background: rgba(16, 124, 65, 0.08);
+  pointer-events: none;
+  z-index: 11;
+  display: none;
+  box-sizing: border-box;
+}
+
+/* Bottom Sheet Status Bar */
+.xl-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 23px;
+  min-height: 23px;
+  padding: 0 10px;
+  background: var(--xl-chrome-bg);
+  border-top: 1px solid var(--xl-grid-border);
+  font-size: 10.5px;
+  color: var(--xl-gutter-txt);
+  user-select: none;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.xl-status-left,
+.xl-status-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.xl-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 700;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--xl-green-accent);
+}
+
+.xl-mode-pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 99px;
+  background: var(--xl-green-accent);
+}
+
+.xl-stat-item {
+  font-family: var(--xl-mono);
+  font-size: 10.5px;
+  color: var(--xl-hdr-txt);
+}
+
+.xl-stat-item b {
+  color: var(--xl-gutter-txt);
+  font-family: var(--xl-font);
+  font-weight: 600;
+  margin-right: 3px;
+}
+
+.xl-sheet-tab-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--xl-cell-bg);
+  color: var(--xl-green);
+  border: 1px solid var(--xl-grid-border-soft);
+  border-top: 2px solid var(--xl-green);
+  border-bottom: none;
+  height: 19px;
+  margin-top: 4px;
+  padding: 0 9px;
+  font-size: 10.5px;
+  font-weight: 700;
+  border-radius: 3px 3px 0 0;
+}
+
+/* ==========================================================================
+   2. UNIFIED EG-F-01 BOXED TABLE UI (Crisp Gridlines + Neat Boxed Inputs)
+   ========================================================================== */
+table.xl-sheet-tbl {
+  border-collapse: separate !important;
+  border-spacing: 0 !important;
+  width: auto !important;
+  min-width: 0 !important;
+  table-layout: fixed !important;
+  background: var(--xl-cell-bg);
+  font-family: var(--xl-font);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+table.xl-sheet-tbl thead {
+  position: sticky;
+  top: 0;
+  z-index: 9;
+  background: var(--xl-hdr-bg);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+/* Column Letter Row (A, B, C, D...) */
+table.xl-sheet-tbl thead tr.xl-col-letters th {
+  background: var(--xl-letter-bg) !important;
+  color: var(--xl-letter-txt) !important;
+  font-family: var(--xl-mono) !important;
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  text-align: center !important;
+  text-transform: uppercase !important;
+  padding: 2px 4px !important;
+  height: 18px !important;
+  min-height: 18px !important;
+  line-height: 14px !important;
+  border-right: 1px solid var(--xl-grid-border) !important;
+  border-bottom: 1px solid var(--xl-grid-border) !important;
+  cursor: pointer;
+  user-select: none;
+  position: relative;
+  white-space: nowrap;
+}
+
+table.xl-sheet-tbl thead tr.xl-col-letters th:hover {
+  background: var(--xl-hdr-bg-hover) !important;
+  color: var(--xl-hdr-txt) !important;
+}
+
+table.xl-sheet-tbl thead tr.xl-col-letters th.xl-col-active {
+  background: var(--xl-green-hdr) !important;
+  color: var(--xl-green-hdr-txt) !important;
+  box-shadow: inset 0 -2px 0 var(--xl-green);
+}
+
+/* Column Title Header Row(s) — matches EG-F-01 header style */
+table.xl-sheet-tbl thead tr:not(.xl-col-letters) th {
+  background: var(--xl-hdr-bg) !important;
+  color: var(--xl-hdr-txt) !important;
+  font-family: var(--xl-font) !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  text-align: center !important;
+  text-transform: none !important;
+  letter-spacing: 0 !important;
+  padding: 5px 6px !important;
+  border-right: 1px solid var(--xl-grid-border) !important;
+  border-bottom: 1px solid var(--xl-grid-border) !important;
+  position: relative !important;
+  top: auto !important;
+  vertical-align: middle;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+
+table.xl-sheet-tbl thead tr:not(.xl-col-letters) th.xl-col-active {
+  background: var(--xl-green-hdr) !important;
+  color: var(--xl-green-hdr-txt) !important;
+}
+
+/* Column Resize Handle */
+.xl-col-resizer {
+  position: absolute;
+  top: 0;
+  right: -3px;
+  width: 6px;
+  height: 100%;
+  cursor: col-resize;
+  z-index: 15;
+  user-select: none;
+}
+
+.xl-col-resizer:hover,
+.xl-col-resizer.dragging {
+  background: var(--xl-green);
+  opacity: 0.7;
+}
+
+/* Body Cells — Crisp EG-F-01 Gridlines & Compact Even Padding */
+table.xl-sheet-tbl tbody td {
+  padding: var(--xl-cell-pad-y) var(--xl-cell-pad-x) !important;
+  border-top: none !important;
+  border-right: 1px solid var(--xl-grid-border) !important;
+  border-bottom: 1px solid var(--xl-grid-border) !important;
+  background: var(--xl-cell-bg);
+  color: var(--txt);
+  font-size: 12px !important;
+  vertical-align: middle !important;
+  white-space: nowrap;
+  overflow: hidden;
+  position: relative;
+  box-sizing: border-box;
+  line-height: 1.25;
+}
+
+table.xl-sheet-tbl tbody tr:hover td {
+  background: var(--xl-cell-hover);
+}
+
+/* Default pure white rows — highlight only on hover / click / selection */
+table.xl-sheet-tbl tbody tr.row-low-conf td:not(.xl-active-cell):not(.xl-in-range):not(.xl-editing),
+table.xl-sheet-tbl tbody tr.row-ref-grey td:not(.xl-active-cell):not(.xl-in-range):not(.xl-editing) {
+  background: var(--xl-cell-bg) !important;
+}
+table.xl-sheet-tbl tbody tr.row-low-conf:hover td:not(.xl-active-cell):not(.xl-in-range):not(.xl-editing),
+table.xl-sheet-tbl tbody tr.row-ref-grey:hover td:not(.xl-active-cell):not(.xl-in-range):not(.xl-editing) {
+  background: var(--xl-cell-hover) !important;
+}
+table.xl-sheet-tbl tbody tr.row-selected td:not(.xl-active-cell):not(.xl-in-range):not(.xl-editing) {
+  background: rgba(37, 99, 235, 0.10) !important;
+}
+
+/* Active Cell & Multi-Cell Range Highlight */
+table.xl-sheet-tbl tbody td.xl-in-range {
+  background: var(--xl-sel-fill) !important;
+}
+
+table.xl-sheet-tbl tbody td.xl-active-cell {
+  outline: 2px solid var(--xl-green) !important;
+  outline-offset: -2px;
+  background: rgba(12, 105, 128, 0.06) !important;
+  z-index: 4;
+}
+
+table.xl-sheet-tbl tbody td.xl-editing {
+  outline: 2px solid var(--xl-green-accent) !important;
+  outline-offset: -2px;
+  background: var(--xl-cell-bg) !important;
+  z-index: 5;
+}
+
+/* Neat Compact Boxed Controls Inside Every Cell (EXACT EG-F-01 UI!) */
+table.xl-sheet-tbl tbody td > input:not([type="checkbox"]):not([type="radio"]),
+table.xl-sheet-tbl tbody td > select,
+table.xl-sheet-tbl tbody td > textarea {
+  display: block;
+  width: 100% !important;
+  max-width: none !important;
+  height: var(--xl-ctl-h) !important;
+  min-height: var(--xl-ctl-h) !important;
+  margin: 0 !important;
+  padding: 3px 6px !important;
+  border: 1px solid var(--input-border, #94a3b8) !important;
+  border-radius: 5px !important;
+  background-color: var(--input-bg, #ffffff) !important;
+  color: var(--txt);
+  font-family: var(--xl-font) !important;
+  font-size: 12px !important;
+  line-height: 1.3 !important;
+  box-shadow: none !important;
+  box-sizing: border-box;
+  outline: none !important;
+  resize: none !important;
+  text-overflow: ellipsis;
+  transition: border-color 0.12s ease !important;
+}
+
+table.xl-sheet-tbl tbody td > input:focus,
+table.xl-sheet-tbl tbody td > select:focus,
+table.xl-sheet-tbl tbody td > textarea:focus {
+  border-color: var(--xl-green) !important;
+  box-shadow: none !important;
+  outline: none !important;
+}
+
+table.xl-sheet-tbl tbody td > input[type="number"] {
+  font-family: var(--xl-mono) !important;
+  font-weight: 600 !important;
+  text-align: right !important;
+  font-variant-numeric: tabular-nums;
+}
+
+table.xl-sheet-tbl tbody td > input.ir-balloon {
+  font-family: var(--xl-mono) !important;
+  font-weight: 700 !important;
+  text-align: center !important;
+}
+
+table.xl-sheet-tbl tbody td > input.ir-unit {
+  font-family: var(--xl-mono) !important;
+  text-align: center !important;
+}
+
+table.xl-sheet-tbl tbody td > select {
+  padding: 3px 22px 3px 7px !important;
+  background-position: right 6px center !important;
+  background-size: 11px 11px !important;
+  cursor: pointer;
+}
+
+/* Keep Textareas Compact Single-Line Boxed Like EG-F-01 Inputs! */
+table.xl-sheet-tbl tbody td > textarea {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 4px 6px !important;
+}
+
+.xl-sheet-shell[data-xl-wrap="1"] table.xl-sheet-tbl tbody td > textarea {
+  white-space: pre-wrap;
+  overflow: auto;
+  height: auto !important;
+  min-height: 44px !important;
+}
+
+/* Read-Only / Serial / Plain Cells */
+table.xl-sheet-tbl tbody td.xl-plain-cell {
+  padding: 4px 8px !important;
+  vertical-align: middle;
+}
+
+/* Boxed Immutable Spec Chip (display:block so text-overflow:ellipsis works!) */
+table.xl-sheet-tbl tbody td .spec-immutable {
+  display: block !important;
+  width: 100% !important;
+  min-width: 0 !important;
+  max-width: none !important;
+  height: var(--xl-ctl-h) !important;
+  max-height: none !important;
+  padding: 0 7px !important;
+  border: 1px solid var(--xl-grid-border-soft) !important;
+  border-radius: 5px !important;
+  background: var(--panel2, #eff4ff) !important;
+  font-family: var(--xl-mono) !important;
+  font-size: 11.5px !important;
+  font-weight: 700 !important;
+  line-height: calc(var(--xl-ctl-h) - 2px) !important;
+  color: var(--txt);
+  white-space: nowrap !important;
+  overflow: hidden !important;
+  text-overflow: ellipsis !important;
+  text-align: center;
+  box-sizing: border-box;
+}
+
+/* Center short specs; left-align long notes cleanly with ellipsis */
+table.xl-sheet-tbl tbody td .xl-spec-short,
+table.xl-sheet-tbl tbody td > input.ir-char.xl-spec-short {
+  text-align: center !important;
+}
+
+table.xl-sheet-tbl tbody td .xl-spec-long,
+table.xl-sheet-tbl tbody td > input.ir-char.xl-spec-long {
+  text-align: left !important;
+}
+
+.xl-sheet-shell[data-xl-wrap="1"] table.xl-sheet-tbl tbody td .spec-immutable {
+  height: auto !important;
+  min-height: var(--xl-ctl-h) !important;
+  line-height: 1.35 !important;
+  padding: 3px 7px !important;
+  white-space: normal !important;
+  word-break: break-word;
+  text-align: left !important;
+}
+
+/* Color-Tinted Status Dropdown Boxes (EXACT EG-F-01 Pending / Yes / No Look!) */
+table.xl-sheet-tbl tbody td.xl-cond-ok > select,
+table.xl-sheet-tbl tbody td > select.egf01-yn-ok {
+  background-color: rgba(22, 163, 74, 0.14) !important;
+  border-color: rgba(22, 163, 74, 0.45) !important;
+  color: #166534 !important;
+  font-weight: 700 !important;
+}
+
+table.xl-sheet-tbl tbody td.xl-cond-bad > select,
+table.xl-sheet-tbl tbody td > select.egf01-yn-bad {
+  background-color: rgba(220, 38, 38, 0.14) !important;
+  border-color: rgba(220, 38, 38, 0.45) !important;
+  color: #991b1b !important;
+  font-weight: 700 !important;
+}
+
+table.xl-sheet-tbl tbody td.xl-cond-pend > select,
+table.xl-sheet-tbl tbody td > select.egf01-yn-pend {
+  background-color: rgba(245, 158, 11, 0.15) !important;
+  border-color: rgba(217, 119, 6, 0.45) !important;
+  color: #92400e !important;
+  font-weight: 600 !important;
+}
+
+body.dark-theme table.xl-sheet-tbl tbody td.xl-cond-ok > select,
+body.dark-theme table.xl-sheet-tbl tbody td > select.egf01-yn-ok {
+  background-color: rgba(22, 163, 74, 0.25) !important;
+  border-color: rgba(74, 222, 128, 0.5) !important;
+  color: #86efac !important;
+}
+
+body.dark-theme table.xl-sheet-tbl tbody td.xl-cond-bad > select,
+body.dark-theme table.xl-sheet-tbl tbody td > select.egf01-yn-bad {
+  background-color: rgba(220, 38, 38, 0.25) !important;
+  border-color: rgba(248, 113, 113, 0.5) !important;
+  color: #fca5a5 !important;
+}
+
+body.dark-theme table.xl-sheet-tbl tbody td.xl-cond-pend > select,
+body.dark-theme table.xl-sheet-tbl tbody td > select.egf01-yn-pend {
+  background-color: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(251, 191, 36, 0.45) !important;
+  color: #fcd34d !important;
+}
+
+/* Clear cell-level old bg so the tinted status dropdown box shines cleanly */
+table.xl-sheet-tbl tbody td.xl-cond-ok,
+table.xl-sheet-tbl tbody td.xl-cond-bad,
+table.xl-sheet-tbl tbody td.xl-cond-pend {
+  background-color: var(--xl-cell-bg);
+}
+
+/* Compact Red Square Action Delete Button */
+table.xl-sheet-tbl tbody td:has(> .ir-del),
+table.xl-sheet-tbl tbody td:has(> .mfq-del-btn) {
+  text-align: center !important;
+}
+
+table.xl-sheet-tbl tbody td > .ir-del,
+table.xl-sheet-tbl tbody td > .mfq-del-btn {
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  width: var(--xl-ctl-h) !important;
+  min-width: var(--xl-ctl-h) !important;
+  height: var(--xl-ctl-h) !important;
+  min-height: var(--xl-ctl-h) !important;
+  padding: 0 !important;
+  margin: 0 auto !important;
+  border-radius: 5px !important;
+  font-size: 14px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  background: #fee2e2 !important;
+  color: #dc2626 !important;
+  border: 1px solid #f87171 !important;
+  box-shadow: none !important;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+table.xl-sheet-tbl tbody td > .ir-del:hover,
+table.xl-sheet-tbl tbody td > .mfq-del-btn:hover {
+  background: #dc2626 !important;
+  color: #ffffff !important;
+  border-color: #b91c1c !important;
+}
+
+body.dark-theme table.xl-sheet-tbl tbody td > .ir-del,
+body.dark-theme table.xl-sheet-tbl tbody td > .mfq-del-btn {
+  background: rgba(220, 38, 38, 0.22) !important;
+  color: #fca5a5 !important;
+  border-color: rgba(248, 113, 113, 0.55) !important;
+}
+
+body.dark-theme table.xl-sheet-tbl tbody td > .ir-del:hover,
+body.dark-theme table.xl-sheet-tbl tbody td > .mfq-del-btn:hover {
+  background: #dc2626 !important;
+  color: #ffffff !important;
+  border-color: #ef4444 !important;
+}
+
+/* Sticky Action Column on #inspReviewTbl */
+table#inspReviewTbl.xl-sheet-tbl th:last-child,
+table#inspReviewTbl.xl-sheet-tbl td:last-child {
+  position: sticky;
+  right: 0;
+  z-index: 5;
+  box-shadow: -2px 0 5px rgba(15, 23, 42, 0.06);
+}
+
+table#inspReviewTbl.xl-sheet-tbl thead th:last-child {
+  position: sticky !important;
+  right: 0 !important;
+  z-index: 12 !important;
+}
+
+/* Disable duplicate app.css focus-within outline */
+table.xl-sheet-tbl td:focus-within {
+  outline: none;
+}
+
+/* Neutralize static min-width bloat — JS dynamic colgroup sizes every column cleanly! */
+#inspReviewTbl.xl-sheet-tbl th,
+#inspReviewTbl.xl-sheet-tbl td,
+#mfgFeasTbl.xl-sheet-tbl th,
+#mfgFeasTbl.xl-sheet-tbl td,
+#egf01Table.xl-sheet-tbl th,
+#egf01Table.xl-sheet-tbl td,
+#inspReviewTbl.xl-sheet-tbl input,
+#inspReviewTbl.xl-sheet-tbl select,
+#mfgFeasTbl.xl-sheet-tbl input,
+#mfgFeasTbl.xl-sheet-tbl select,
+#mfgFeasTbl.xl-sheet-tbl textarea,
+#egf01Table.xl-sheet-tbl input,
+#egf01Table.xl-sheet-tbl select {
+  min-width: 0 !important;
+  max-width: none !important;
+}
+
+#inspReviewTbl.xl-sheet-tbl .ir-char {
+  font-family: var(--xl-mono) !important;
+  font-weight: 600 !important;
+}
+
+#inspReviewTbl.xl-sheet-tbl thead tr:not(.xl-col-letters) th:first-child {
+  white-space: normal !important;
+  line-height: 1.2;
+}
+
+#mfgFeasTbl.xl-sheet-tbl td:first-child {
+  text-align: center !important;
+  font-family: var(--xl-mono) !important;
+  font-weight: 700 !important;
+}
+
+#egf01Table.xl-sheet-tbl td.ac {
+  text-align: center !important;
+  font-family: var(--xl-mono) !important;
+  font-weight: 700;
+}
+
+#egf01Table.xl-sheet-tbl thead th {
+  position: relative !important;
+  top: auto !important;
+}
+
+/* Remove inner border radius conflicts inside shell viewport */
+.xl-grid-viewport .tbl,
+.xl-grid-viewport .insp-tbl,
+.xl-grid-viewport .egf01-tbl {
+  border-radius: 0 !important;
+  border: none !important;
+}
+
+/* ==========================================================================
+   3. READ-ONLY / LIST TABLES (Excluded from Excel Grid)
+   #histTbl (Saved Drawing Projects), admin tables, chat markdown tables,
+   and summary tables keep their original clean UI unchanged.
+   ========================================================================== */
+
+/* Keyboard shortcuts tooltip popover */
+.xl-help-popover {
+  position: fixed;
+  z-index: 9999;
+  background: var(--panel-elevated);
+  border: 1px solid var(--xl-chrome-border);
+  border-top: 3px solid var(--xl-green);
+  border-radius: 6px;
+  padding: 12px 14px;
+  width: 310px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.22);
+  font-size: 11.5px;
+  color: var(--txt);
+}
+
+.xl-help-popover h5 {
+  margin: 0 0 8px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--xl-green);
+}
+
+.xl-help-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 5px 10px;
+  align-items: center;
+}
+
+.xl-help-grid kbd {
+  font-family: var(--xl-mono);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 5px;
+  border-radius: 3px;
+  background: var(--xl-hdr-bg);
+  border: 1px solid var(--xl-chrome-border);
+  color: var(--xl-hdr-txt);
+  white-space: nowrap;
+}
+
+/* Compact GD&T & Diameter Symbol Picker Button & Popover */
+.xl-sym-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border-color: rgba(12, 105, 128, 0.4) !important;
+  color: #0c6980 !important;
+  font-weight: 700 !important;
+}
+
+.xl-sym-card-btn:hover,
+.xl-sym-card-btn.active {
+  background: rgba(12, 105, 128, 0.1) !important;
+  border-color: #0c6980 !important;
+  color: #084c5e !important;
+}
+
+.xl-sym-card-ico {
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 1px;
+  line-height: 1;
+}
+
+body.dark-theme .xl-sym-card-btn {
+  border-color: rgba(34, 211, 238, 0.45) !important;
+  color: #22d3ee !important;
+}
+
+body.dark-theme .xl-sym-card-btn:hover,
+body.dark-theme .xl-sym-card-btn.active {
+  background: rgba(34, 211, 238, 0.14) !important;
+  border-color: #22d3ee !important;
+  color: #67e8f9 !important;
+}
+
+.xl-sym-trigger {
+  font-size: 14px;
+  font-weight: 700;
+  min-width: 26px;
+}
+
+.xl-sym-popover {
+  position: fixed;
+  z-index: 9999;
+  background: var(--panel-elevated);
+  border: 1px solid var(--xl-chrome-border);
+  border-top: 3px solid var(--xl-green);
+  border-radius: 8px;
+  padding: 10px 11px 8px;
+  width: 316px;
+  max-width: calc(100vw - 16px);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.24);
+  font-size: 11.5px;
+  color: var(--txt);
+}
+
+.xl-sym-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+
+.xl-sym-hdr h5 {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--xl-green);
+}
+
+.xl-sym-close {
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--txt-muted, #64748b);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.xl-sym-close:hover {
+  background: var(--xl-hdr-bg);
+  color: var(--txt);
+}
+
+.xl-sym-group {
+  margin-bottom: 7px;
+}
+
+.xl-sym-group-lbl {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--txt-muted, #64748b);
+  margin-bottom: 4px;
+}
+
+.xl-sym-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 3px;
+}
+
+.xl-sym-btn {
+  height: 28px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid var(--xl-chrome-border);
+  border-radius: 5px;
+  background: var(--xl-hdr-bg);
+  color: var(--txt);
+  font-size: 14px;
+  font-family: "Segoe UI Symbol", "Cambria Math", "DejaVu Sans", "Segoe UI", system-ui, sans-serif;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 100ms ease, border-color 100ms ease, color 100ms ease, transform 80ms ease;
+}
+
+.xl-sym-btn:hover {
+  background: var(--xl-green);
+  border-color: var(--xl-green);
+  color: #ffffff;
+  transform: translateY(-1px);
+}
+
+.xl-sym-btn:active {
+  transform: translateY(0);
+}
+
+.xl-sym-hint {
+  margin-top: 2px;
+  padding-top: 6px;
+  border-top: 1px solid var(--xl-chrome-border);
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--txt-muted, #64748b);
+  min-height: 20px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 720px) {
+  .xl-fx-tools .xl-btn-lbl {
+    display: none;
+  }
+  .xl-name-box {
+    width: 52px;
+    min-width: 52px;
+  }
+  .xl-row-gutter {
+    width: 32px;
+    min-width: 32px;
+  }
+}
+
+/* Toast notification for Excel actions */
+.xl-mini-toast {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  background: var(--xl-green);
+  color: #ffffff;
+  font-family: var(--xl-font);
+  font-size: 12px;
+  font-weight: 600;
+  padding: 7px 14px;
+  border-radius: 5px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.22);
+  z-index: 99999;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.16s ease, transform 0.16s ease;
+}
+
+.xl-mini-toast.show {
+  opacity: 1;
+  transform: translateY(0);
+}

@@ -116,11 +116,11 @@ def detect_zone_grid(
         in_top_margin = (0 <= cy <= by0 + margin_y * 0.65) and (bx0 <= cx <= bx1)
         in_bot_margin = (by1 - margin_y * 0.65 <= cy <= height) and (bx0 <= cx <= bx1)
 
-        if (in_left_margin or in_right_margin) and re.fullmatch(r"[A-H]", txt):
-            # Exclude lone "I"/"O" and avoid corner overlaps
+        if (in_left_margin or in_right_margin) and re.fullmatch(r"[A-HJ-NP-Z]", txt) and ord(txt) <= ord("P"):
+            # Exclude lone "I"/"O" and avoid corner overlaps; supports up to A0/oversize sheets
             if not (in_top_margin or in_bot_margin):
                 row_cands.append((cy, txt))
-        if (in_top_margin or in_bot_margin) and re.fullmatch(r"(?:[1-9]|1[0-6])", txt):
+        if (in_top_margin or in_bot_margin) and re.fullmatch(r"(?:[1-9]|1[0-9]|2[0-4])", txt):
             if not (in_left_margin or in_right_margin):
                 col_cands.append((cx, txt))
 

@@ -4,6 +4,7 @@ import { GLTFLoader } from "/static/vendor/GLTFLoader.js";
 import { initQuotationModule, onExternalQuotationUpdated, switchQuoteView } from "/static/quotations.js?v=2.8.0";
 import { initMetrologyModule, refreshMetrologyWorkspace } from "/static/metrology.js?v=1.3.0";
 import { initUxSuite, nanviConfirm, openPdfPreviewModal, updateBreadcrumbs } from "/static/ux-suite.js";
+import { initAllExcelGrids } from "/static/excel-grid.js?v=2.3.5";
 import { buildDrawTo3DAnnotations, createDrawTo3DMaterial, getStudioEnvMap } from "/static/drawto3d-viewer.js?v=1.0.0";
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -209,7 +210,7 @@ async function logoutUser(expired = false) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ token: tok }),
       });
-    } catch (e) {}
+    } catch (e) { }
   }
   sessionStorage.removeItem(AUTH_SESSION_KEY);
   localStorage.removeItem(CURRENT_USER_KEY);
@@ -251,8 +252,8 @@ function initAuthVideo() {
       jumping = true;
       try {
         vid.currentTime = 0;
-      } catch {}
-      vid.play().catch(() => {});
+      } catch { }
+      vid.play().catch(() => { });
       setTimeout(() => { jumping = false; }, 350);
     };
     vid.addEventListener("error", () => {
@@ -284,7 +285,7 @@ function setLockedUI() {
   if ($("#gatewayRegisterCard")) $("#gatewayRegisterCard").style.display = "none";
   if ($("#gatewayForgotCard")) $("#gatewayForgotCard").style.display = "none";
   if ($("#gatewayChangePwCard")) $("#gatewayChangePwCard").style.display = "none";
-  
+
   const title = $("#authMainTitle");
   const desc = $("#authMainDesc");
   if (title) title.textContent = "Welcome Back";
@@ -294,7 +295,7 @@ function setLockedUI() {
 
   // Restore remembered username if set
   if (typeof window.__resetGatewayRoleDd === "function") window.__resetGatewayRoleDd();
-  if (typeof refreshDynamicRoles === "function") refreshDynamicRoles().catch(() => {});
+  if (typeof refreshDynamicRoles === "function") refreshDynamicRoles().catch(() => { });
   const remembered = localStorage.getItem(REMEMBERED_USER_KEY);
   if (remembered && $("#gatewayEmail")) {
     $("#gatewayEmail").value = remembered;
@@ -964,11 +965,11 @@ function go(n) {
   const activeHub =
     n === "admin" ? "admin"
       : n === "assistant" ? "assistant"
-      : n === 2 || n === 5 ? "meas"
-      : n === 3 || n === 6 ? "mfg"
-      : n === 7 ? "quote"
-      : n === 8 || n === 9 || n === 10 ? "quality"
-      : "cad";
+        : n === 2 || n === 5 ? "meas"
+          : n === 3 || n === 6 ? "mfg"
+            : n === 7 ? "quote"
+              : n === 8 || n === 9 || n === 10 ? "quality"
+                : "cad";
   $$("#modensisHubs .hub-btn").forEach((b) => {
     const isAst = b.id === "openAssistantBtn";
     const isAdm = b.id === "openAdminPanelBtn";
@@ -1049,6 +1050,8 @@ function setProject(p) {
     state.edit = null;
     state.auto = null;
     inspState.selectedRowId = null;
+    inspState.popupRowId = null;
+    if (typeof hideInspValuePopup === "function") hideInspValuePopup();
     inspState.dirty = false;
     if (inspState._rebuildTimer) {
       clearTimeout(inspState._rebuildTimer);
@@ -1116,7 +1119,7 @@ async function upload(file) {
     } catch (firstErr) {
       if (/HTTP 50[234]|Failed to fetch/i.test(String(firstErr?.message || ""))) {
         $("#upMsg").textContent = "Server warming up — retrying upload...";
-        await fetch("/api/health").catch(() => {});
+        await fetch("/api/health").catch(() => { });
         const fd2 = new FormData();
         fd2.append("file", file);
         p = await api("/upload", { method: "POST", body: fd2 });
@@ -1139,7 +1142,7 @@ async function upload(file) {
       insp3dState.preferTableModel = true;
       renderInspectionReview();
       _renderClarityAndVerificationBanner(inspData);
-      await refresh().catch(() => {});
+      await refresh().catch(() => { });
       if (stage3d?.build3d?.ok) {
         const warning = isUnclearImg
           ? ` Provisional model only: ${inspData.clarity_warning || "drawing image clarity is low; verify all dimensions."}`
@@ -1242,7 +1245,7 @@ function setStep2DiagramMode(viewMode) {
   if ($("#inspImgPane")) $("#inspImgPane").hidden = isRoi;
   if ($("#roiModePanel")) $("#roiModePanel").hidden = !isRoi;
   if (!isRoi) {
-    $$("#imgToggle button").forEach((b) => b.classList.remove("on"));
+    $$("#imgToggle button, #inspImgModeSeg button[data-k]").forEach((b) => b.classList.remove("on"));
     syncInspCanvasSize();
   } else {
     syncRoiCanvasSize();
@@ -1547,11 +1550,11 @@ function renderAnalysis() {
   const set = (k, showRoiPanel = false) => {
     activeKey = k;
     setStep2DiagramMode(showRoiPanel ? "roi" : "diagram");
-    $$("#imgToggle button").forEach((b) => b.classList.toggle("on", showRoiPanel && b.dataset.k === k));
+    $$("#imgToggle button, #inspImgModeSeg button[data-k]").forEach((b) => b.classList.toggle("on", showRoiPanel && b.dataset.k === k));
     if (showRoiPanel) {
-      $$("#inspImgModeSeg button").forEach((b) => b.classList.remove("on"));
+      $$("#inspImgModeSeg button[data-mode]").forEach((b) => b.classList.remove("on"));
     } else {
-      $$("#inspImgModeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === inspState.imgMode));
+      $$("#inspImgModeSeg button[data-mode]").forEach((b) => b.classList.toggle("on", b.dataset.mode === inspState.imgMode));
     }
     if (k === "annotated") {
       if (inspState.projectId === p.id && inspState.data?.urls?.overlay) {
@@ -1568,7 +1571,7 @@ function renderAnalysis() {
     }
     setLegacyImg(k);
   };
-  $$("#imgToggle button").forEach((b) => (b.onclick = () => set(b.dataset.k, true)));
+  $$("#imgToggle button, #inspImgModeSeg button[data-k]").forEach((b) => (b.onclick = () => set(b.dataset.k, true)));
   setStep2DiagramMode("diagram");
   loadInspectionReview();
   const ptCount = p.dimensions.filter((d) => d.is_point_value).length;
@@ -1713,7 +1716,7 @@ async function renderDims() {
     const instSet = Array.from(new Set(allParams.map((x) => x.measurement_system).filter(Boolean)));
     $("#measSystemSummaryBody").innerHTML = instSet.length
       ? `<div><b>Recommended Metrology Instruments:</b> ${instSet.map((i) => `<span class="badge pt" style="margin:2px">${esc(i)}</span>`).join(" ")}</div>` +
-        `<div class="hint" style="margin-top:6px">Evaluated ${allParams.length} parameter(s) under 10:1 gauge resolution rule. Approved: <b>${yesC}</b>, Rejected: <b>${noC}</b>, Pending Verification: <b>${pendC}</b>.</div>`
+      `<div class="hint" style="margin-top:6px">Evaluated ${allParams.length} parameter(s) under 10:1 gauge resolution rule. Approved: <b>${yesC}</b>, Rejected: <b>${noC}</b>, Pending Verification: <b>${pendC}</b>.</div>`
       : `Upload and analyze a drawing to evaluate measurement systems.`;
   }
 
@@ -2237,8 +2240,8 @@ function syncModelInfoFromInspection3d(data) {
   if ($("#checks")) {
     $("#checks").innerHTML = chks.length
       ? chks
-          .map((c) => `<li><span class="${c.passed === false ? "f" : "p"}">${c.passed === false ? "&#10007;" : "&#10003;"}</span><span>${esc(c.check)}<div class="hint">${esc(c.message)}</div></span></li>`)
-          .join("")
+        .map((c) => `<li><span class="${c.passed === false ? "f" : "p"}">${c.passed === false ? "&#10007;" : "&#10003;"}</span><span>${esc(c.check)}<div class="hint">${esc(c.message)}</div></span></li>`)
+        .join("")
       : "";
   }
 }
@@ -3238,6 +3241,9 @@ const inspState = {
   imgMode: "overlay",
   canvasTool: "select",
   selectedRowId: null,
+  popupRowId: null,
+  pendingJumpRowId: null,
+  pendingJumpBalloon: null,
   drag: null,
   dirty: false,
   _rebuildTimer: null,
@@ -3350,15 +3356,50 @@ function drawInspCanvas() {
     }
   }
 
-  if (inspState.pendingBalloon && Array.isArray(inspState.pendingBalloon.bbox)) {
-    const pb = inspState.pendingBalloon.bbox;
+  const pendingList = Array.isArray(inspState.pendingBalloons) ? inspState.pendingBalloons : [];
+  if (pendingList.length > 0) {
     ctx.save();
-    ctx.setLineDash([6, 4]);
-    ctx.lineWidth = 3;
-    ctx.strokeStyle = "#16a34a";
-    ctx.fillStyle = "rgba(22, 163, 74, 0.16)";
-    ctx.fillRect(pb[0] * sx, pb[1] * sy, pb[2] * sx, pb[3] * sy);
-    ctx.strokeRect(pb[0] * sx, pb[1] * sy, pb[2] * sx, pb[3] * sy);
+    pendingList.forEach((pend, idx) => {
+      if (!Array.isArray(pend.bbox) || pend.bbox.length < 4) return;
+      const pb = pend.bbox;
+      const x = pb[0] * sx, y = pb[1] * sy, w = pb[2] * sx, h = pb[3] * sy;
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "#16a34a";
+      ctx.fillStyle = "rgba(22, 163, 74, 0.16)";
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+      const tag = pend.balloon ? `+${idx + 1} #${pend.balloon}` : `+${idx + 1}`;
+      ctx.font = "bold 12px sans-serif";
+      const tw = Math.max(22, ctx.measureText(tag).width + 8);
+      ctx.fillStyle = "#16a34a";
+      ctx.fillRect(x, Math.max(0, y - 18), tw, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(tag, x + (tw - ctx.measureText(tag).width) / 2, Math.max(13, y - 5));
+    });
+    ctx.restore();
+  }
+
+  if (Array.isArray(inspState.rescanQueue) && inspState.rescanQueue.length > 0) {
+    ctx.save();
+    inspState.rescanQueue.forEach((qb, idx) => {
+      const x = qb[0] * sx, y = qb[1] * sy, w = qb[2] * sx, h = qb[3] * sy;
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2.5;
+      ctx.strokeStyle = "#7e22ce";
+      ctx.fillStyle = "rgba(126, 34, 206, 0.14)";
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.setLineDash([]);
+      const tag = String(idx + 1);
+      ctx.font = "bold 12px sans-serif";
+      const tw = Math.max(18, ctx.measureText(tag).width + 8);
+      ctx.fillStyle = "#7e22ce";
+      ctx.fillRect(x, Math.max(0, y - 18), tw, 18);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(tag, x + (tw - ctx.measureText(tag).width) / 2, Math.max(13, y - 5));
+    });
     ctx.restore();
   }
 
@@ -3374,6 +3415,140 @@ function drawInspCanvas() {
     ctx.strokeRect(rx, ry, rw, rh);
     ctx.restore();
   }
+}
+
+function getInspPopupAnchorBox(row) {
+  if (!row) return null;
+  const boxes = [row.bbox, row.balloon_bbox].filter((b) => Array.isArray(b) && b.length >= 4 && b[2] > 0 && b[3] > 0);
+  if (!boxes.length) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const b of boxes) {
+    minX = Math.min(minX, b[0]);
+    minY = Math.min(minY, b[1]);
+    maxX = Math.max(maxX, b[0] + b[2]);
+    maxY = Math.max(maxY, b[1] + b[3]);
+  }
+  return [minX, minY, maxX - minX, maxY - minY];
+}
+
+function getInspRowDisplayColor(r) {
+  const st = (inspState.data && inspState.data.settings) || {};
+  const rType = String(r.type || "").toLowerCase();
+  const isRefOrNote = r.category !== "inspectable" || rType === "reference" || rType === "note" || rType === "datum";
+  const isGdtOrSf = rType.startsWith("gdt") || rType === "surface_finish";
+  const baseCol = r.needs_review
+    ? (st.review_color || "#dc2626")
+    : (isRefOrNote ? (st.ref_color || "#475569") : (isGdtOrSf ? (st.gdt_color || "#0f766e") : (st.dim_color || "#1d4ed8")));
+  return r.balloon_color || baseCol;
+}
+
+function hideInspValuePopup() {
+  inspState.popupRowId = null;
+  const pop = $("#inspValuePopup");
+  if (pop) pop.hidden = true;
+}
+
+function positionInspValuePopup() {
+  const pop = $("#inspValuePopup");
+  const pane = $("#inspImgPane");
+  const stage = $("#inspCanvasStage");
+  if (!pop || pop.hidden || !pane || !stage || !inspState.popupRowId) return;
+  const row = inspState.rows.find((x) => x.id === inspState.popupRowId);
+  const anchor = getInspPopupAnchorBox(row);
+  if (!anchor) {
+    hideInspValuePopup();
+    return;
+  }
+  const { sx, sy } = getInspCanvasScales();
+  const pRect = pane.getBoundingClientRect();
+  const sRect = stage.getBoundingClientRect();
+  const relLeft = (sRect.left - pRect.left) + pane.scrollLeft - pane.clientLeft;
+  const relTop = (sRect.top - pRect.top) + pane.scrollTop - pane.clientTop;
+  const ax = relLeft + anchor[0] * sx;
+  const ay = relTop + anchor[1] * sy;
+  const aw = anchor[2] * sx;
+  const ah = anchor[3] * sy;
+
+  const popW = pop.offsetWidth || 180;
+  const popH = pop.offsetHeight || 64;
+  const pad = 10;
+  const gap = 10;
+
+  const visLeft = pane.scrollLeft + pad;
+  const visTop = pane.scrollTop + pad;
+  const visRight = pane.scrollLeft + pane.clientWidth - pad;
+  const visBottom = pane.scrollTop + pane.clientHeight - pad;
+
+  let left = ax + (aw - popW) / 2;
+  left = Math.max(visLeft, Math.min(left, Math.max(visLeft, visRight - popW)));
+
+  let top = ay + ah + gap;
+  let placement = "below";
+  if (top + popH > visBottom) {
+    const aboveTop = ay - popH - gap;
+    if (aboveTop >= visTop) {
+      top = aboveTop;
+      placement = "above";
+    } else {
+      top = Math.max(visTop, Math.min(top, Math.max(visTop, visBottom - popH)));
+    }
+  }
+  pop.style.left = `${Math.round(left)}px`;
+  pop.style.top = `${Math.round(top)}px`;
+  pop.dataset.placement = placement;
+}
+
+function showInspValuePopup(rowId) {
+  const pop = $("#inspValuePopup");
+  if (!pop) return;
+  const r = rowId ? inspState.rows.find((x) => x.id === rowId) : null;
+  if (!r) {
+    hideInspValuePopup();
+    return;
+  }
+  inspState.popupRowId = r.id;
+
+  const balEl = $("#ivpBalloon");
+  const revEl = $("#ivpReview");
+  const valEl = $("#ivpValue");
+  const metaEl = $("#ivpMeta");
+
+  const balLabel = (r.balloon !== null && r.balloon !== undefined && String(r.balloon).trim() !== "")
+    ? String(r.balloon).trim()
+    : "-";
+  if (balEl) {
+    balEl.textContent = `Balloon #${balLabel}`;
+    balEl.style.background = getInspRowDisplayColor(r);
+  }
+  if (revEl) revEl.hidden = !r.needs_review;
+
+  const rawSpec = (r.specification != null && String(r.specification).trim() !== "")
+    ? String(r.specification).trim()
+    : (r.characteristic != null && String(r.characteristic).trim() !== "" ? String(r.characteristic).trim() : "");
+  const fallbackVal = r.nominal != null
+    ? `${r.nominal}${r.unit ? " " + r.unit : ""}`
+    : "-";
+  if (valEl) valEl.textContent = rawSpec || fallbackVal;
+
+  if (metaEl) {
+    const metaParts = [];
+    if (r.min != null) metaParts.push(`Min: ${r.min}`);
+    if (r.max != null) metaParts.push(`Max: ${r.max}`);
+    if (metaParts.length) {
+      metaEl.textContent = metaParts.join(" · ");
+      metaEl.hidden = false;
+    } else {
+      metaEl.textContent = "";
+      metaEl.hidden = true;
+    }
+  }
+
+  pop.hidden = false;
+  // Reset animation slightly on switch to a new balloon so feedback feels crisp
+  pop.style.animation = "none";
+  void pop.offsetWidth;
+  pop.style.animation = "";
+  positionInspValuePopup();
 }
 
 function updateSelectedCalloutBar(rowId) {
@@ -3483,16 +3658,169 @@ function updateMeas3dBanner(stage3d) {
   }
 }
 
+const _ADD_BALLOON_TYPES = [
+  ["linear", "linear"],
+  ["diameter", "diameter"],
+  ["radius", "radius"],
+  ["angle", "angle"],
+  ["chamfer", "chamfer"],
+  ["gdt:frame", "gdt"],
+  ["surface_finish", "surface_finish"],
+  ["reference", "reference"],
+  ["note", "note"],
+];
+
+function _syncPendingBalloonsFromDom() {
+  const listEl = $("#inspAddBalloonList");
+  const arr = Array.isArray(inspState.pendingBalloons) ? inspState.pendingBalloons : [];
+  if (!listEl || !arr.length) return;
+  listEl.querySelectorAll("[data-pend-idx]").forEach((rowEl) => {
+    const i = parseInt(rowEl.dataset.pendIdx || "-1", 10);
+    if (i < 0 || i >= arr.length) return;
+    const bInp = rowEl.querySelector(".pend-bal-num");
+    const vInp = rowEl.querySelector(".pend-bal-val");
+    const tSel = rowEl.querySelector(".pend-bal-type");
+    if (bInp) arr[i].balloon = bInp.value.trim();
+    if (vInp) arr[i].value = vInp.value.trim();
+    if (tSel) arr[i].type = tSel.value;
+  });
+}
+
+function _nextQueuedBalloonNumber() {
+  let maxNum = inspState.rows.reduce((mx, r) => {
+    const n = parseInt(String(r.balloon || ""), 10);
+    return Number.isFinite(n) && n > mx ? n : mx;
+  }, 0);
+  for (const p of (inspState.pendingBalloons || [])) {
+    const n = parseInt(String(p.balloon || ""), 10);
+    if (Number.isFinite(n) && n > maxNum) maxNum = n;
+  }
+  return maxNum + 1;
+}
+
+function updateInspAddBalloonBar() {
+  const bar = $("#inspAddBalloonBar");
+  const title = $("#inspAddBalloonTitle");
+  const hint = $("#inspAddBalloonHint");
+  const listEl = $("#inspAddBalloonList");
+  const confirmBtn = $("#inspConfirmAddBalloonBtn");
+  const undoBtn = $("#inspUndoAddBalloonBtn");
+  const cancelBtn = $("#inspCancelAddBalloonBtn");
+  const arr = Array.isArray(inspState.pendingBalloons) ? inspState.pendingBalloons : [];
+  const hasPending = arr.length > 0;
+  const inMode = inspState.canvasTool === "add_balloon";
+  if (bar) bar.hidden = !inMode && !hasPending;
+  if (title) title.textContent = hasPending ? `+ Add Balloons (${arr.length}):` : "+ Add Balloons:";
+  if (hint) hint.hidden = hasPending;
+  if (confirmBtn) {
+    confirmBtn.hidden = !hasPending;
+    confirmBtn.textContent = arr.length > 1 ? `Confirm & Add All (${arr.length})` : "Confirm & Add";
+  }
+  if (undoBtn) undoBtn.hidden = !hasPending;
+  if (cancelBtn) cancelBtn.hidden = !hasPending;
+  if (listEl) {
+    listEl.hidden = !hasPending;
+    listEl.innerHTML = "";
+    arr.forEach((p, idx) => {
+      const rowDiv = document.createElement("div");
+      rowDiv.className = "row";
+      rowDiv.dataset.pendIdx = String(idx);
+      rowDiv.style.cssText = "gap:6px;align-items:center;flex-wrap:wrap;padding:3px 6px;border-radius:6px;background:rgba(255,255,255,0.75);border:1px solid #bbf7d0";
+      const badge = document.createElement("span");
+      badge.textContent = `+${idx + 1}`;
+      badge.style.cssText = "font-size:11px;font-weight:700;color:#fff;background:#16a34a;border-radius:4px;padding:2px 6px;min-width:24px;text-align:center";
+      rowDiv.appendChild(badge);
+
+      const numLbl = document.createElement("label");
+      numLbl.className = "row";
+      numLbl.style.cssText = "gap:3px;align-items:center;font-size:12px";
+      numLbl.innerHTML = `<span>#</span>`;
+      const numInp = document.createElement("input");
+      numInp.type = "text";
+      numInp.className = "inp sm pend-bal-num";
+      numInp.style.width = "54px";
+      numInp.value = String(p.balloon ?? "");
+      numInp.oninput = () => { p.balloon = numInp.value.trim(); drawInspCanvas(); };
+      numLbl.appendChild(numInp);
+      rowDiv.appendChild(numLbl);
+
+      const valLbl = document.createElement("label");
+      valLbl.className = "row";
+      valLbl.style.cssText = "gap:3px;align-items:center;font-size:12px";
+      valLbl.innerHTML = `<span>Value</span>`;
+      const valInp = document.createElement("input");
+      valInp.type = "text";
+      valInp.className = "inp sm pend-bal-val";
+      valInp.style.width = "160px";
+      valInp.value = String(p.value ?? "");
+      valInp.oninput = () => { p.value = valInp.value.trim(); };
+      valLbl.appendChild(valInp);
+      rowDiv.appendChild(valLbl);
+
+      const typeLbl = document.createElement("label");
+      typeLbl.className = "row";
+      typeLbl.style.cssText = "gap:3px;align-items:center;font-size:12px";
+      typeLbl.innerHTML = `<span>Type</span>`;
+      const typeSel = document.createElement("select");
+      typeSel.className = "inp sm pend-bal-type";
+      const curType = String(p.type || "linear");
+      const opts = _ADD_BALLOON_TYPES.slice();
+      if (!opts.some(([v]) => v === curType)) opts.push([curType, curType]);
+      for (const [val, lbl] of opts) {
+        const o = document.createElement("option");
+        o.value = val;
+        o.textContent = lbl;
+        if (val === curType) o.selected = true;
+        typeSel.appendChild(o);
+      }
+      typeSel.onchange = () => { p.type = typeSel.value; };
+      typeLbl.appendChild(typeSel);
+      rowDiv.appendChild(typeLbl);
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn sm";
+      rmBtn.title = "Remove this selection";
+      rmBtn.textContent = "×";
+      rmBtn.style.cssText = "padding:1px 7px;margin-left:auto";
+      rmBtn.onclick = () => {
+        _syncPendingBalloonsFromDom();
+        inspState.pendingBalloons.splice(idx, 1);
+        updateInspAddBalloonBar();
+        drawInspCanvas();
+      };
+      rowDiv.appendChild(rmBtn);
+      listEl.appendChild(rowDiv);
+    });
+  }
+}
+
 function setInspCanvasTool(tool) {
   inspState.canvasTool = tool;
   $$("#inspCanvasModeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.tool === tool));
   const stage = $("#inspCanvasStage");
   if (stage) {
-    stage.classList.toggle("tool-draw", tool === "draw" || tool === "add_balloon");
+    stage.classList.toggle("tool-draw", tool === "draw" || tool === "add_balloon" || tool === "rescan_region");
     stage.classList.toggle("tool-move", tool === "move");
   }
+  const focusedMode = tool === "add_balloon" || tool === "rescan_region";
+  const mainToolbar = $("#inspMainToolbar");
+  if (mainToolbar) mainToolbar.hidden = focusedMode;
+  updateInspAddBalloonBar();
+  updateInspRescanQueueBar();
+  if (typeof setInspToolPanMode === "function") setInspToolPanMode(false);
+  if (tool !== "select") hideInspValuePopup();
   if (tool === "add_balloon") {
-    toast("Drag a box around any value on the drawing, then click Confirm & Add.");
+    if (!Array.isArray(inspState.pendingBalloons)) inspState.pendingBalloons = [];
+    updateInspAddBalloonBar();
+    toast("Drag boxes around one or more values, review them in the bar, then click Confirm & Add All.");
+  } else if (tool === "rescan_region") {
+    if (!Array.isArray(inspState.rescanQueue)) inspState.rescanQueue = [];
+    updateInspRescanQueueBar();
+    const hasPre = !!(inspState.data && inspState.data.has_existing_balloons);
+    toast(hasPre
+      ? "Rescan Queue active: draw boxes around values + pre-printed balloons, click Scan All, review/edit, then Apply Changes."
+      : "Rescan Queue active: draw boxes around wrong/missed areas, click Scan All, review/edit, then Apply Changes.");
   }
 }
 
@@ -3514,9 +3842,15 @@ function renderInspectionReview() {
     : rawImgUrl;
   const imgEl = $("#inspReviewImg");
   if (imgEl) {
-    imgEl.onload = () => syncInspCanvasSize();
+    imgEl.onload = () => {
+      if (inspZoomState.mode === "fit") applyInspZoom("fit");
+      else applyInspZoom(inspZoomState.scale);
+    };
     imgEl.src = imgUrl;
-    if (imgEl.complete && imgEl.naturalWidth > 0) syncInspCanvasSize();
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
+      if (inspZoomState.mode === "fit") applyInspZoom("fit");
+      else applyInspZoom(inspZoomState.scale);
+    }
   }
   if ($("#dlInspXlsxBtn")) $("#dlInspXlsxBtn").href = data.urls.xlsx;
   if ($("#dlInspAs9102Btn") && data.urls.as9102_xlsx) $("#dlInspAs9102Btn").href = data.urls.as9102_xlsx;
@@ -3605,6 +3939,13 @@ function renderInspectionReview() {
   }
   updateMeas3dBanner(data.stage3d || (insp3dState.projectId === data.project_id ? insp3dState.data : null));
   updateSelectedCalloutBar(inspState.selectedRowId);
+  if (inspState.popupRowId) {
+    if (inspState.rows.some((x) => x.id === inspState.popupRowId)) {
+      showInspValuePopup(inspState.popupRowId);
+    } else {
+      hideInspValuePopup();
+    }
+  }
 
   const typeOpts = [
     "linear",
@@ -3663,7 +4004,7 @@ function renderInspectionReview() {
     ].filter(Boolean).join(" | ");
     return `<tr class="${rowCls}" data-idx="${idx}" data-id="${esc(r.id || "")}" title="${esc(rowTip)}">
       <td><input class="ir-balloon" data-f="balloon" value="${esc(serialVal)}" style="max-width:74px" placeholder="${idx + 1}"/></td>
-      <td><input class="ir-part-desc" data-f="part_description" value="${esc(partDescVal)}" style="min-width:145px" placeholder="Name / Part Description"/></td>
+      <td><input class="ir-part-desc" data-f="part_description" value="${esc(partDescVal)}" style="min-width:145px" placeholder="Name"/></td>
       <td><select class="ir-type" data-f="type" style="min-width:104px">${optsHtml}</select></td>
       <td><input class="ir-char" data-f="characteristic" value="${esc(specVal)}" style="min-width:135px" placeholder="Specification"/></td>
       <td><input class="ir-desc ir-notes" data-f="description" value="${esc(descVal)}" style="min-width:150px" placeholder="Additional details"/></td>
@@ -3684,6 +4025,13 @@ function renderInspectionReview() {
     document.body.appendChild(dl);
   }
   syncInspCanvasSize();
+  if (inspState.pendingJumpRowId) {
+    const jId = inspState.pendingJumpRowId;
+    const jBal = inspState.pendingJumpBalloon;
+    inspState.pendingJumpRowId = null;
+    inspState.pendingJumpBalloon = null;
+    requestAnimationFrame(() => focusInspTableRow(jId, jBal));
+  }
 }
 
 function collectInspectionRowsFromDom() {
@@ -3827,10 +4175,10 @@ async function saveAndRegenerateInspection({ keepFocus = false, silentToast = fa
       updateMeas3dBanner(data.stage3d);
     }
     // Universally refresh Unified Feasibility table, Measurement table & downstream state after Review table edit
-    renderManufacturingFeasibility({ skipReloadInspection: true, keepFocus: true }).catch(() => {});
-    renderDims().catch(() => {});
-    if (state.step === 5) renderGdtModule().catch(() => {});
-    refresh().catch(() => {});
+    renderManufacturingFeasibility({ skipReloadInspection: true, keepFocus: true }).catch(() => { });
+    renderDims().catch(() => { });
+    if (state.step === 5) renderGdtModule().catch(() => { });
+    refresh().catch(() => { });
     if (!silentToast) {
       const builtMsg = data.stage3d?.build3d?.ok ? " & rebuilt 3D model from table" : "";
       toast(`Saved edits${builtMsg}, synced universally across app & stored ${data.feedback_saved || 0} YOLO feedback sample(s)!`);
@@ -3921,8 +4269,19 @@ if ($("#inspReviewTbl")) {
     const tr = e.target.closest("tr[data-idx]");
     if (!tr) return;
     if (delBtn) {
-      inspState.rows = collectInspectionRowsFromDom();
       const idx = +tr.dataset.idx;
+      const previewRow = inspState.rows[idx] || {};
+      const balLabel = $(".ir-balloon", tr)?.value?.trim() || previewRow.balloon || (idx + 1);
+      const specLabel = $(".ir-char", tr)?.value?.trim() || previewRow.specification || previewRow.characteristic || "";
+      const detail = specLabel ? `Balloon #${balLabel} ("${specLabel}")` : `Balloon #${balLabel}`;
+      const ok = await nanviConfirm({
+        title: "Delete Balloon Value?",
+        message: `Are you sure? This will delete ${detail} from the table.`,
+        confirmText: "OK, Delete",
+        danger: true,
+      });
+      if (!ok) return;
+      inspState.rows = collectInspectionRowsFromDom();
       const removed = inspState.rows.splice(idx, 1)[0];
       if (removed?.id) inspState.deletedIds.push(removed.id);
       if (inspState.selectedRowId === removed?.id) inspState.selectedRowId = null;
@@ -3961,12 +4320,11 @@ if ($("#inspImgCanvas")) {
   };
 
   $("#inspImgCanvas").addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return; // Ignore right/middle click (used to move/pan the drawing)
+    if (inspZoomState.toolPanMode) return;
     const pt = canvasPt(e);
     if (inspState.canvasTool === "select") {
-      const { sx, sy } = getInspCanvasScales();
-      const hit = hitTestInspRow(pt.x / sx, pt.y / sy);
-      if (hit?.id) selectInspRow(hit.id, true);
-      return;
+      return; // Selection & quick value popup happen on clean click so drag-pans don't misfire
     }
     if (inspState.canvasTool === "move" && !inspState.selectedRowId) {
       const { sx, sy } = getInspCanvasScales();
@@ -3981,6 +4339,20 @@ if ($("#inspImgCanvas")) {
     }
     inspState.drag = { x0: pt.x, y0: pt.y, x1: pt.x, y1: pt.y };
     drawInspCanvas();
+  });
+
+  $("#inspImgCanvas").addEventListener("click", (e) => {
+    if (e.button !== 0 || inspZoomState.toolPanMode) return;
+    if (inspState.canvasTool !== "select") return;
+    const pt = canvasPt(e);
+    const { sx, sy } = getInspCanvasScales();
+    const hit = hitTestInspRow(pt.x / sx, pt.y / sy);
+    if (hit?.id) {
+      selectInspRow(hit.id, true);
+      showInspValuePopup(hit.id);
+    } else {
+      hideInspValuePopup();
+    }
   });
 
   $("#inspImgCanvas").addEventListener("mousemove", (e) => {
@@ -4021,35 +4393,34 @@ if ($("#inspImgCanvas")) {
         });
         if (!res.ok) throw new Error(await res.text());
         const cropRes = await res.json();
-        inspState.pendingBalloon = { row: cropRes.row, bbox: sheetBbox };
+        _syncPendingBalloonsFromDom();
+        if (!Array.isArray(inspState.pendingBalloons)) inspState.pendingBalloons = [];
         const rawBal = String(cropRes.row?.balloon ?? "").trim();
         const isRefBal = !rawBal || rawBal.toUpperCase() === "REF";
-        const nextAutoBal = inspState.rows.reduce((mx, r) => {
-          const n = parseInt(String(r.balloon || ""), 10);
-          return Number.isFinite(n) && n > mx ? n : mx;
-        }, 0) + 1;
-        if ($("#inspConfirmBalloonNum")) $("#inspConfirmBalloonNum").value = isRefBal ? String(nextAutoBal) : rawBal;
-        if ($("#inspConfirmBalloonVal")) $("#inspConfirmBalloonVal").value = String(cropRes.row?.characteristic || cropRes.text || "");
-        if ($("#inspConfirmBalloonType")) {
-          const sel = $("#inspConfirmBalloonType");
-          let tVal = cropRes.row?.type || "linear";
-          if (tVal === "reference") {
-            tVal = (cropRes.row?.unit === "deg" || /°/.test(String(cropRes.text || ""))) ? "angle" : "linear";
-          }
-          if (![...sel.options].some((o) => o.value === tVal)) {
-            const opt = document.createElement("option");
-            opt.value = tVal;
-            opt.textContent = tVal;
-            sel.appendChild(opt);
-          }
-          sel.value = tVal;
+        const autoBal = isRefBal ? String(_nextQueuedBalloonNumber()) : rawBal;
+        let tVal = String(cropRes.row?.type || "linear");
+        if (tVal === "reference") {
+          tVal = (cropRes.row?.unit === "deg" || /°/.test(String(cropRes.text || ""))) ? "angle" : "linear";
         }
-        if ($("#inspAddBalloonBar")) $("#inspAddBalloonBar").hidden = false;
+        inspState.pendingBalloons.push({
+          row: cropRes.row,
+          bbox: sheetBbox,
+          balloon: autoBal,
+          value: String(cropRes.row?.characteristic || cropRes.text || ""),
+          type: tVal,
+        });
+        updateInspAddBalloonBar();
         drawInspCanvas();
+        toast(`Queued Balloon #${autoBal} (${inspState.pendingBalloons.length} selected). Drag more or click Confirm & Add All.`);
       } catch (err) {
         toast("OCR box failed: " + (err.message || err), true);
       }
-      setInspCanvasTool("select");
+    } else if (inspState.canvasTool === "rescan_region") {
+      if (!Array.isArray(inspState.rescanQueue)) inspState.rescanQueue = [];
+      inspState.rescanQueue.push(sheetBbox);
+      updateInspRescanQueueBar();
+      drawInspCanvas();
+      toast(`Queued rescan box #${inspState.rescanQueue.length}. Draw more boxes or click Run All.`);
     } else if (inspState.canvasTool === "draw") {
       try {
         const res = await fetch(`/api/inspection/projects/${state.project.id}/crop-ocr`, {
@@ -4100,45 +4471,491 @@ if ($("#inspImgCanvas")) {
   });
 }
 
+if ($("#inspValuePopup")) {
+  const popEl = $("#inspValuePopup");
+  popEl.addEventListener("mousedown", (e) => e.stopPropagation());
+  popEl.addEventListener("click", (e) => e.stopPropagation());
+  popEl.addEventListener("dblclick", (e) => e.stopPropagation());
+}
+function focusInspTableRow(rowId, fallbackBalloon = null) {
+  const tbody = $("#inspReviewTbl tbody");
+  if (!tbody) return false;
+  const trs = Array.from(tbody.querySelectorAll("tr[data-idx]"));
+  let targetTr = null;
+  if (rowId != null && String(rowId) !== "") {
+    targetTr = trs.find((el) => el.dataset.id === String(rowId));
+  }
+  if (!targetTr && fallbackBalloon != null && String(fallbackBalloon).trim() !== "") {
+    const want = String(fallbackBalloon).trim().toLowerCase();
+    targetTr = trs.find((el) => {
+      const val = ($(".ir-balloon", el)?.value || "").trim().toLowerCase();
+      return val === want;
+    });
+  }
+  if (!targetTr) return false;
+
+  const actualId = targetTr.dataset.id || rowId;
+  inspState.selectedRowId = actualId;
+  trs.forEach((el) => el.classList.toggle("row-selected", el === targetTr));
+
+  const tblWrap = targetTr.closest(".insp-tbl-wrap");
+  if (tblWrap) {
+    const wrapRect = tblWrap.getBoundingClientRect();
+    const rowRect = targetTr.getBoundingClientRect();
+    const targetTop = tblWrap.scrollTop + (rowRect.top - wrapRect.top) - (wrapRect.height / 2) + (rowRect.height / 2);
+    tblWrap.scrollTo({ top: Math.max(0, targetTop), behavior: "smooth" });
+  }
+  targetTr.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+
+  targetTr.classList.remove("row-jump-flash");
+  void targetTr.offsetWidth;
+  targetTr.classList.add("row-jump-flash");
+  setTimeout(() => targetTr.classList.remove("row-jump-flash"), 2300);
+
+  const editInp = $(".ir-char", targetTr) || $(".ir-balloon", targetTr);
+  if (editInp && typeof editInp.focus === "function") {
+    editInp.focus({ preventScroll: true });
+    if (typeof editInp.select === "function") editInp.select();
+  }
+  return true;
+}
+
+async function jumpToInspTableRow(rowId) {
+  const target = rowId ? inspState.rows.find((x) => x.id === rowId) : null;
+  if (!target) return;
+  if (typeof canAccessStep === "function" && !canAccessStep(3)) {
+    toast("Your role does not have access to the Characteristics table.", true);
+    return;
+  }
+  const balLabel = target.balloon !== null && target.balloon !== undefined && String(target.balloon).trim() !== ""
+    ? String(target.balloon).trim()
+    : "";
+  inspState.selectedRowId = target.id;
+  inspState.pendingJumpRowId = target.id;
+  inspState.pendingJumpBalloon = balLabel || null;
+  hideInspValuePopup();
+
+  go(3);
+  await switchMfgSubTab("characteristics", { skipFlush: true });
+  requestAnimationFrame(() => {
+    const found = focusInspTableRow(target.id, balLabel);
+    if (found && balLabel) {
+      toast(`Showing Balloon #${balLabel} in the table — ready to edit.`);
+    }
+  });
+  setTimeout(() => {
+    if (inspState.pendingJumpRowId === target.id) {
+      const found = focusInspTableRow(target.id, balLabel);
+      inspState.pendingJumpRowId = null;
+      inspState.pendingJumpBalloon = null;
+      if (!found) {
+        toast(`Opened table, but could not locate Balloon #${balLabel || "-"}.`, true);
+      }
+    }
+  }, 1500);
+}
+
+if ($("#inspValuePopupJump")) {
+  $("#inspValuePopupJump").onclick = (e) => {
+    e.stopPropagation();
+    const id = inspState.popupRowId || inspState.selectedRowId;
+    if (id) jumpToInspTableRow(id);
+  };
+}
+if ($("#inspValuePopupClose")) {
+  $("#inspValuePopupClose").onclick = (e) => {
+    e.stopPropagation();
+    hideInspValuePopup();
+  };
+}
+
+function _countRescanPreviewItems() {
+  const prev = Array.isArray(inspState.rescanPreview) ? inspState.rescanPreview : [];
+  let n = 0;
+  for (const bx of prev) {
+    if (bx.skipped_too_large) continue;
+    for (const it of (bx.suggested_items || [])) {
+      if (String(it.value || "").trim()) n += 1;
+    }
+  }
+  return n;
+}
+
+function _renderRescanPreviewList() {
+  const listEl = $("#inspRescanPreviewList");
+  const applyBtn = $("#inspRescanApplyBtn");
+  const prev = Array.isArray(inspState.rescanPreview) ? inspState.rescanPreview : [];
+  const totalItems = _countRescanPreviewItems();
+  if (applyBtn) {
+    applyBtn.hidden = prev.length === 0;
+    applyBtn.disabled = totalItems === 0;
+    applyBtn.textContent = totalItems ? `Apply Changes (${totalItems})` : "Apply Changes";
+  }
+  if (!listEl) return;
+  if (!prev.length) {
+    listEl.hidden = true;
+    listEl.innerHTML = "";
+    return;
+  }
+  listEl.hidden = false;
+  listEl.innerHTML = "";
+
+  // 1-click GD&T / CAD symbol toolbar (inserts into whichever Value input was last focused!)
+  const symBar = document.createElement("div");
+  symBar.className = "row";
+  symBar.style.cssText = "gap:3px;flex-wrap:wrap;align-items:center;padding:4px 6px;border-radius:6px;background:#f3e8ff;border:1px solid #d8b4fe";
+  const symLbl = document.createElement("span");
+  symLbl.style.cssText = "font-size:11px;font-weight:700;color:#6b21a8;margin-right:4px";
+  symLbl.textContent = "Insert symbol:";
+  symBar.appendChild(symLbl);
+  const _GDT_SYMS = ["Ø", "±", "°", "↗", "⌰", "⌒", "⌓", "⊥", "∥", "∠", "⌖", "○", "◎", "⌭", "▱", "⏤", "⌯", "↧", "⌴", "⌵", "Ⓜ", "Ⓛ", "®"];
+  for (const sym of _GDT_SYMS) {
+    const sb = document.createElement("button");
+    sb.type = "button";
+    sb.className = "btn sm";
+    sb.textContent = sym;
+    sb.title = `Insert ${sym}`;
+    sb.style.cssText = "padding:1px 6px;font-size:13px;line-height:1.2;min-width:24px";
+    sb.onmousedown = (ev) => {
+      ev.preventDefault(); // Keep focus inside the active Value input!
+      const tgt = inspState._lastRescanValInput;
+      if (!tgt || !document.body.contains(tgt)) return;
+      const start = typeof tgt.selectionStart === "number" ? tgt.selectionStart : tgt.value.length;
+      const end = typeof tgt.selectionEnd === "number" ? tgt.selectionEnd : start;
+      tgt.value = tgt.value.slice(0, start) + sym + tgt.value.slice(end);
+      tgt.setSelectionRange(start + sym.length, start + sym.length);
+      tgt.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    symBar.appendChild(sb);
+  }
+  listEl.appendChild(symBar);
+
+  prev.forEach((bx, bxIdx) => {
+    const card = document.createElement("div");
+    card.style.cssText = "display:flex;gap:10px;align-items:flex-start;flex-wrap:wrap;padding:8px;border-radius:8px;background:#fff;border:1px solid #d8b4fe";
+
+    // Left: cropped thumbnail of the exact drawn box so user can verify visually!
+    const thumbWrap = document.createElement("div");
+    thumbWrap.style.cssText = "display:flex;flex-direction:column;gap:4px;min-width:130px;max-width:210px";
+    const hdr = document.createElement("div");
+    hdr.style.cssText = "font-size:11px;font-weight:700;color:#6b21a8";
+    const balList = (bx.in_box_balloons || []).map((b) => `#${b.balloon_number}`).join(", ");
+    hdr.textContent = `Box #${bx.box_index || bxIdx + 1}` + (bx.mode ? ` · ${bx.mode}` : "") + (balList ? ` · ${balList}` : "");
+    thumbWrap.appendChild(hdr);
+    if (bx.crop_data_url) {
+      const img = document.createElement("img");
+      img.src = bx.crop_data_url;
+      img.alt = `Box ${bxIdx + 1}`;
+      img.style.cssText = "max-width:205px;max-height:110px;border:1px solid #cbd5e1;border-radius:4px;background:#fff;object-fit:contain";
+      thumbWrap.appendChild(img);
+    }
+    card.appendChild(thumbWrap);
+
+    // Right: editable rows (never silently drops unmatched items!)
+    const rowsWrap = document.createElement("div");
+    rowsWrap.style.cssText = "flex:1;min-width:260px;display:flex;flex-direction:column;gap:5px";
+
+    if (bx.skipped_too_large) {
+      const warn = document.createElement("div");
+      warn.style.cssText = "font-size:12px;color:#b91c1c;font-weight:600";
+      warn.textContent = "Box too large (>45% of sheet) — draw tightly around one callout or note block.";
+      rowsWrap.appendChild(warn);
+      card.appendChild(rowsWrap);
+      listEl.appendChild(card);
+      return;
+    }
+
+    const items = Array.isArray(bx.suggested_items) ? bx.suggested_items : [];
+    if (!items.length) {
+      const emptyMsg = document.createElement("div");
+      emptyMsg.style.cssText = "font-size:12px;color:#64748b";
+      emptyMsg.textContent = "No text parsed automatically — click '+ Row' to type the value from the image on the left.";
+      rowsWrap.appendChild(emptyMsg);
+    }
+
+    items.forEach((it, iIdx) => {
+      const rDiv = document.createElement("div");
+      rDiv.className = "row";
+      rDiv.style.cssText = "gap:6px;align-items:center;flex-wrap:wrap;padding:3px 6px;border-radius:6px;background:" + (it.unmatched ? "#fffbeb" : "#f8fafc") + ";border:1px solid " + (it.unmatched ? "#fcd34d" : "#e2e8f0");
+
+      const numInp = document.createElement("input");
+      numInp.type = "text";
+      numInp.className = "inp sm";
+      numInp.placeholder = it.unmatched ? "pick #" : "#";
+      numInp.title = it.unmatched ? "Enter the balloon number for this value" : "Balloon #";
+      numInp.style.width = "58px";
+      numInp.value = String(it.balloon_number ?? "");
+      numInp.oninput = () => {
+        it.balloon_number = numInp.value.trim();
+        if (it.balloon_number) it.unmatched = false;
+      };
+      rDiv.appendChild(numInp);
+
+      const valInp = document.createElement("input");
+      valInp.type = "text";
+      valInp.className = "inp sm";
+      valInp.placeholder = "Value";
+      valInp.style.cssText = "flex:1;min-width:140px";
+      valInp.value = String(it.value ?? "");
+      valInp.onfocus = () => { inspState._lastRescanValInput = valInp; };
+      valInp.oninput = () => {
+        it.value = valInp.value;
+        const n = _countRescanPreviewItems();
+        if (applyBtn) {
+          applyBtn.disabled = n === 0;
+          applyBtn.textContent = n ? `Apply Changes (${n})` : "Apply Changes";
+        }
+      };
+      rDiv.appendChild(valInp);
+
+      const typeSel = document.createElement("select");
+      typeSel.className = "inp sm";
+      const curType = String(it.type || "linear");
+      const opts = _ADD_BALLOON_TYPES.slice();
+      if (!opts.some(([v]) => v === curType)) opts.push([curType, curType]);
+      for (const [val, lbl] of opts) {
+        const o = document.createElement("option");
+        o.value = val;
+        o.textContent = lbl;
+        if (val === curType) o.selected = true;
+        typeSel.appendChild(o);
+      }
+      typeSel.onchange = () => { it.type = typeSel.value; };
+      rDiv.appendChild(typeSel);
+
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn sm";
+      rmBtn.title = "Remove row";
+      rmBtn.textContent = "×";
+      rmBtn.style.padding = "1px 7px";
+      rmBtn.onclick = () => {
+        bx.suggested_items.splice(iIdx, 1);
+        _renderRescanPreviewList();
+      };
+      rDiv.appendChild(rmBtn);
+      rowsWrap.appendChild(rDiv);
+    });
+
+    const addRowBtn = document.createElement("button");
+    addRowBtn.type = "button";
+    addRowBtn.className = "btn sm";
+    addRowBtn.textContent = "+ Row";
+    addRowBtn.style.cssText = "align-self:flex-start;padding:2px 8px;font-size:11px";
+    addRowBtn.onclick = () => {
+      if (!Array.isArray(bx.suggested_items)) bx.suggested_items = [];
+      const firstBal = (bx.in_box_balloons || []).find((b) => !bx.suggested_items.some((s) => String(s.balloon_number) === String(b.balloon_number)));
+      bx.suggested_items.push({
+        id: `manual_${bxIdx}_${Date.now()}`,
+        balloon_number: firstBal ? String(firstBal.balloon_number) : "",
+        value: "",
+        type: bx.mode === "notes" ? "note" : (bx.mode === "gdt_frame" ? "gdt:frame" : "linear"),
+        bbox: bx.bbox,
+        balloon_bbox: firstBal ? firstBal.bbox : null,
+        unmatched: !firstBal,
+      });
+      _renderRescanPreviewList();
+    };
+    rowsWrap.appendChild(addRowBtn);
+    card.appendChild(rowsWrap);
+    listEl.appendChild(card);
+  });
+}
+
+function updateInspRescanQueueBar() {
+  const bar = $("#inspRescanQueueBar");
+  const cnt = $("#inspRescanQueueCount");
+  const runBtn = $("#inspRescanRunAllBtn");
+  const q = Array.isArray(inspState.rescanQueue) ? inspState.rescanQueue : [];
+  const hasPrev = Array.isArray(inspState.rescanPreview) && inspState.rescanPreview.length > 0;
+  if (bar) bar.hidden = q.length === 0 && !hasPrev && inspState.canvasTool !== "rescan_region";
+  if (cnt) cnt.textContent = hasPrev ? `Rescan Preview (${inspState.rescanPreview.length} box(es))` : `Rescan Queue (${q.length})`;
+  if (runBtn) {
+    runBtn.textContent = q.length ? `Scan All (${q.length})` : "Scan All";
+    runBtn.disabled = q.length === 0;
+  }
+  _renderRescanPreviewList();
+}
+
+if ($("#inspRescanUndoBtn")) {
+  $("#inspRescanUndoBtn").onclick = () => {
+    if (Array.isArray(inspState.rescanQueue) && inspState.rescanQueue.length) {
+      inspState.rescanQueue.pop();
+      updateInspRescanQueueBar();
+      drawInspCanvas();
+    }
+  };
+}
+if ($("#inspRescanClearBtn")) {
+  $("#inspRescanClearBtn").onclick = () => {
+    inspState.rescanQueue = [];
+    inspState.rescanPreview = [];
+    updateInspRescanQueueBar();
+    drawInspCanvas();
+  };
+}
+if ($("#inspRescanDoneBtn")) {
+  $("#inspRescanDoneBtn").onclick = () => {
+    inspState.rescanQueue = [];
+    inspState.rescanPreview = [];
+    updateInspRescanQueueBar();
+    setInspCanvasTool("select");
+    drawInspCanvas();
+  };
+}
+if ($("#inspRescanRunAllBtn")) {
+  $("#inspRescanRunAllBtn").onclick = async () => {
+    const q = Array.isArray(inspState.rescanQueue) ? inspState.rescanQueue.slice() : [];
+    if (!q.length || !state.project) return;
+    const runBtn = $("#inspRescanRunAllBtn");
+    const fastMode = $("#inspRescanFastChk") ? !!$("#inspRescanFastChk").checked : true;
+    try {
+      if (runBtn) {
+        runBtn.disabled = true;
+        runBtn.textContent = `Scanning (${q.length})...`;
+      }
+      toast(`Scanning ${q.length} box(es) offline for preview...`);
+      const res = await fetch(`/api/inspection/projects/${state.project.id}/rescan-preview`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          bboxes: q,
+          use_multi_angle: true,
+          fast_mode: fastMode,
+        }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const preview = await res.json();
+      inspState.rescanPreview = Array.isArray(preview.boxes) ? preview.boxes : [];
+      updateInspRescanQueueBar();
+      const found = _countRescanPreviewItems();
+      toast(`Preview ready (${preview.elapsed_seconds ?? "?"}s): ${found} item(s) across ${inspState.rescanPreview.length} box(es). Review/edit below and click Apply Changes.`);
+    } catch (err) {
+      toast("Rescan preview failed: " + (err.message || err), true);
+      updateInspRescanQueueBar();
+    }
+  };
+}
+if ($("#inspRescanApplyBtn")) {
+  $("#inspRescanApplyBtn").onclick = async () => {
+    const prev = Array.isArray(inspState.rescanPreview) ? inspState.rescanPreview : [];
+    if (!prev.length || !state.project) return;
+    const rebuildReports = $("#inspRescanRebuildReportsChk") ? !!$("#inspRescanRebuildReportsChk").checked : false;
+    const applyBtn = $("#inspRescanApplyBtn");
+    try {
+      if (applyBtn) {
+        applyBtn.disabled = true;
+        applyBtn.textContent = "Applying...";
+      }
+      const payloadBoxes = prev
+        .filter((bx) => !bx.skipped_too_large)
+        .map((bx) => ({
+          bbox: bx.bbox,
+          discovered_balloons: bx.discovered_balloons || [],
+          items: (bx.suggested_items || [])
+            .filter((it) => String(it.value || "").trim())
+            .map((it) => ({
+              balloon_number: String(it.balloon_number || "").trim(),
+              value: String(it.value || "").trim(),
+              type: String(it.type || "linear"),
+              bbox: it.bbox || bx.bbox,
+              balloon_bbox: it.balloon_bbox || null,
+            })),
+        }));
+      const res = await fetch(`/api/inspection/projects/${state.project.id}/rescan-apply`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ boxes: payloadBoxes, generate_reports: rebuildReports }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      inspState.data = data;
+      inspState.rows = (data.rows || []).map((r) => ({ ...r }));
+      inspState.imgBust = Date.now();
+      inspState.rescanQueue = [];
+      inspState.rescanPreview = [];
+      updateInspRescanQueueBar();
+      setInspCanvasTool("select");
+      renderInspectionReview();
+      const sm = data.rescan_apply_summary || {};
+      const bLabel = (sm.assigned_balloons || []).length ? ` → #${sm.assigned_balloons.join(", #")}` : "";
+      const repNote = sm.reports_rebuilt ? "" : " · overlay updated (click Save/Download for fresh PDF/Excel)";
+      toast(`Applied ${sm.total_added ?? 0} item(s)${bLabel}${repNote}`);
+    } catch (err) {
+      toast("Apply failed: " + (err.message || err), true);
+      updateInspRescanQueueBar();
+    }
+  };
+}
+
 if ($("#inspConfirmAddBalloonBtn")) {
   $("#inspConfirmAddBalloonBtn").onclick = async () => {
-    const pend = inspState.pendingBalloon;
-    if (!pend || !pend.row) return;
-    const row = { ...pend.row };
-    const bStr = ($("#inspConfirmBalloonNum")?.value || "").trim();
-    const vStr = ($("#inspConfirmBalloonVal")?.value || "").trim();
-    const tStr = ($("#inspConfirmBalloonType")?.value || row.type || "linear").trim();
-    let bVal = bStr;
-    if (!bVal || bVal.toUpperCase() === "REF") {
-      const maxNum = inspState.rows.reduce((mx, r) => {
-        const n = parseInt(String(r.balloon || ""), 10);
-        return Number.isFinite(n) && n > mx ? n : mx;
-      }, 0);
-      bVal = String(maxNum + 1);
-    }
-    row.balloon = /^\d+$/.test(bVal) ? parseInt(bVal, 10) : bVal;
-    if (vStr) {
-      row.characteristic = vStr;
-      row.specification = vStr;
-      if (!row.parameter) row.parameter = vStr;
-    }
-    row.type = tStr;
-    row.category = tStr === "note" ? "note" : (tStr === "reference" && !bVal ? "reference" : "inspectable");
-    row.source = "added";
+    _syncPendingBalloonsFromDom();
+    const list = Array.isArray(inspState.pendingBalloons) ? inspState.pendingBalloons : [];
+    if (!list.length) return;
     inspState.rows = collectInspectionRowsFromDom();
-    inspState.rows.push(row);
-    inspState.selectedRowId = row.id;
-    inspState.pendingBalloon = null;
-    if ($("#inspAddBalloonBar")) $("#inspAddBalloonBar").hidden = true;
+    const addedLabels = [];
+    let maxExisting = inspState.rows.reduce((mx, r) => {
+      const n = parseInt(String(r.balloon || ""), 10);
+      return Number.isFinite(n) && n > mx ? n : mx;
+    }, 0);
+    let lastAddedId = null;
+    for (const pend of list) {
+      if (!pend || !pend.row) continue;
+      const row = { ...pend.row };
+      const bStr = String(pend.balloon ?? "").trim();
+      const vStr = String(pend.value ?? "").trim();
+      const tStr = String(pend.type || row.type || "linear").trim();
+      let bVal = bStr;
+      if (!bVal || bVal.toUpperCase() === "REF") {
+        maxExisting += 1;
+        bVal = String(maxExisting);
+      } else {
+        const bi = parseInt(bVal, 10);
+        if (Number.isFinite(bi) && bi > maxExisting) maxExisting = bi;
+      }
+      row.balloon = /^\d+$/.test(bVal) ? parseInt(bVal, 10) : bVal;
+      if (vStr) {
+        row.characteristic = vStr;
+        row.specification = vStr;
+        if (!row.parameter) row.parameter = vStr;
+      }
+      row.type = tStr;
+      row.category = tStr === "note" ? "note" : (tStr === "reference" && !bVal ? "reference" : "inspectable");
+      row.source = "added";
+      inspState.rows.push(row);
+      lastAddedId = row.id;
+      addedLabels.push(`#${row.balloon}`);
+    }
+    if (lastAddedId) inspState.selectedRowId = lastAddedId;
+    inspState.pendingBalloons = [];
+    setInspCanvasTool("select");
     renderInspectionReview();
     await saveAndRegenerateInspection();
-    toast(`Confirmed & added Balloon #${row.balloon}: ${row.characteristic}`);
+    toast(`Confirmed & added ${addedLabels.length} balloon(s): ${addedLabels.join(", ")}`);
+  };
+}
+if ($("#inspUndoAddBalloonBtn")) {
+  $("#inspUndoAddBalloonBtn").onclick = () => {
+    _syncPendingBalloonsFromDom();
+    if (Array.isArray(inspState.pendingBalloons) && inspState.pendingBalloons.length) {
+      inspState.pendingBalloons.pop();
+      updateInspAddBalloonBar();
+      drawInspCanvas();
+    }
   };
 }
 if ($("#inspCancelAddBalloonBtn")) {
   $("#inspCancelAddBalloonBtn").onclick = () => {
-    inspState.pendingBalloon = null;
-    if ($("#inspAddBalloonBar")) $("#inspAddBalloonBar").hidden = true;
+    inspState.pendingBalloons = [];
+    updateInspAddBalloonBar();
+    drawInspCanvas();
+  };
+}
+if ($("#inspAddBalloonExitBtn")) {
+  $("#inspAddBalloonExitBtn").onclick = () => {
+    inspState.pendingBalloons = [];
+    setInspCanvasTool("select");
     drawInspCanvas();
   };
 }
@@ -4269,7 +5086,343 @@ if ($("#inspTargetedRecheckBtn")) {
     }
   };
 }
-window.addEventListener("resize", syncInspCanvasSize);
+window.addEventListener("resize", () => {
+  if (inspZoomState.mode === "fit") applyInspZoom("fit");
+  else {
+    syncInspCanvasSize();
+    positionInspValuePopup();
+  }
+});
+
+// =========================================================================
+// CAD DRAWING VIEWPORT — FIT TO SCREEN, ZOOM (BUTTONS / CTRL+WHEEL) & PAN
+// Scales real pixel dimensions (not CSS transform) so balloon overlays and
+// click/drag coordinates stay razor-sharp and 100% accurate at every zoom.
+// =========================================================================
+const INSP_ZOOM_STOPS = [0.25, 0.33, 0.5, 0.67, 0.75, 0.9, 1, 1.25, 1.5, 2, 2.5, 3, 4];
+const inspZoomState = {
+  mode: "fit", // "fit" | "manual"
+  scale: 1,
+  spaceHeld: false,
+  toolPanMode: false, // Simple Draw Box / Move toggle inside Add Balloon & Rescan bars
+  armed: false,
+  dragging: false,
+  didDrag: false,
+  suppressCtxMenu: false,
+  startX: 0,
+  startY: 0,
+  scrollL: 0,
+  scrollT: 0,
+  wheelRaf: 0,
+  pendingScale: null,
+  pendingAnchor: null,
+};
+
+function setInspToolPanMode(on) {
+  inspZoomState.toolPanMode = Boolean(on);
+  $$("[data-insp-submode-bar] button[data-submode]").forEach((b) => {
+    const isPan = b.dataset.submode === "pan";
+    b.classList.toggle("on", inspZoomState.toolPanMode ? isPan : !isPan);
+  });
+  updateInspZoomUI();
+}
+
+document.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-insp-submode-bar] button[data-submode]");
+  if (!btn) return;
+  setInspToolPanMode(btn.dataset.submode === "pan");
+});
+
+function updateInspZoomUI() {
+  const pctEl = $("#inspZoomPctBtn");
+  const fitBtn = $("#inspZoomFitBtn");
+  const pane = $("#inspImgPane");
+  const pct = `${Math.round(inspZoomState.scale * 100)}%`;
+  if (pctEl) pctEl.textContent = pct;
+  if (fitBtn) fitBtn.classList.toggle("active", inspZoomState.mode === "fit");
+  if (pane) {
+    pane.classList.toggle("pan-mode", inspZoomState.spaceHeld || inspZoomState.toolPanMode);
+    const toolBusy =
+      !inspZoomState.toolPanMode &&
+      (inspState.canvasTool === "add_balloon" || inspState.canvasTool === "rescan_region" || inspState.canvasTool === "move" || inspState.canvasTool === "draw");
+    pane.classList.toggle("tool-busy", toolBusy);
+  }
+}
+
+function applyInspZoom(target, { anchorClientX = null, anchorClientY = null } = {}) {
+  const pane = $("#inspImgPane");
+  const stage = $("#inspCanvasStage");
+  const img = $("#inspReviewImg");
+  if (!pane || !stage || !img || !img.naturalWidth || !img.naturalHeight) return;
+  const availW = Math.max(120, pane.clientWidth - 18);
+  const availH = Math.max(120, pane.clientHeight - 18);
+  const natW = img.naturalWidth;
+  const natH = img.naturalHeight;
+
+  const prevScale = inspZoomState.scale || 1;
+  let nextScale;
+  if (target === "fit") {
+    inspZoomState.mode = "fit";
+    nextScale = Math.min(availW / natW, availH / natH);
+    // Avoid over-upscaling tiny drawings past 200% on initial fit
+    nextScale = Math.max(0.15, Math.min(2.0, nextScale));
+  } else {
+    inspZoomState.mode = "manual";
+    nextScale = Math.max(0.15, Math.min(4.0, Number(target) || 1));
+  }
+
+  // Keep cursor point anchored when zooming with Ctrl+Wheel
+  let imgX = 0;
+  let imgY = 0;
+  let hasAnchor = anchorClientX !== null && anchorClientY !== null;
+  if (hasAnchor) {
+    const sRect = stage.getBoundingClientRect();
+    imgX = (anchorClientX - sRect.left) / prevScale;
+    imgY = (anchorClientY - sRect.top) / prevScale;
+  }
+
+  inspZoomState.scale = nextScale;
+  const w = Math.max(1, Math.round(natW * nextScale));
+  const h = Math.max(1, Math.round(natH * nextScale));
+  stage.style.width = `${w}px`;
+  stage.style.height = `${h}px`;
+  img.style.width = `${w}px`;
+  img.style.height = `${h}px`;
+  const cvEl = $("#inspImgCanvas");
+  if (cvEl) {
+    cvEl.style.width = `${w}px`;
+    cvEl.style.height = `${h}px`;
+  }
+
+  const overflows = w > pane.clientWidth - 4 || h > pane.clientHeight - 4;
+  pane.classList.toggle("is-zoomed", overflows);
+
+  if (target === "fit") {
+    pane.scrollLeft = 0;
+    pane.scrollTop = 0;
+  } else if (hasAnchor && overflows) {
+    const pRect = pane.getBoundingClientRect();
+    const curX = anchorClientX - pRect.left;
+    const curY = anchorClientY - pRect.top;
+    pane.scrollLeft = Math.max(0, Math.round(imgX * nextScale - curX + 8));
+    pane.scrollTop = Math.max(0, Math.round(imgY * nextScale - curY + 8));
+  }
+
+  updateInspZoomUI();
+  syncInspCanvasSize();
+  positionInspValuePopup();
+}
+
+function stepInspZoom(dir) {
+  const cur = inspZoomState.scale || 1;
+  // Gentle, predictable steps so zoom never feels jumpy
+  const step = cur < 0.6 ? 0.05 : cur < 1.5 ? 0.1 : 0.2;
+  const next = Math.round((cur + dir * step) * 100) / 100;
+  applyInspZoom(Math.max(0.2, Math.min(4.0, next)));
+}
+
+$("#inspZoomInBtn")?.addEventListener("click", () => stepInspZoom(1));
+$("#inspZoomOutBtn")?.addEventListener("click", () => stepInspZoom(-1));
+$("#inspZoomFitBtn")?.addEventListener("click", () => applyInspZoom("fit"));
+
+// Smooth, gentle mouse-wheel & trackpad zoom (60fps throttled, clamped delta)
+$("#inspImgPane")?.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  let dy = e.deltaY;
+  if (e.deltaMode === 1) dy *= 16;       // line mode
+  else if (e.deltaMode === 2) dy *= 400; // page mode
+  // Clamp each event so rapid mouse/trackpad flicks never jump violently
+  const clamped = Math.max(-55, Math.min(55, dy));
+  const factor = Math.exp(-clamped * 0.0017);
+  const base = inspZoomState.pendingScale !== null ? inspZoomState.pendingScale : inspZoomState.scale;
+  inspZoomState.pendingScale = Math.max(0.2, Math.min(4.0, base * factor));
+  inspZoomState.pendingAnchor = { anchorClientX: e.clientX, anchorClientY: e.clientY };
+  if (!inspZoomState.wheelRaf) {
+    inspZoomState.wheelRaf = requestAnimationFrame(() => {
+      inspZoomState.wheelRaf = 0;
+      if (inspZoomState.pendingScale !== null) {
+        const s = inspZoomState.pendingScale;
+        const anc = inspZoomState.pendingAnchor || {};
+        inspZoomState.pendingScale = null;
+        inspZoomState.pendingAnchor = null;
+        applyInspZoom(s, anc);
+      }
+    });
+  }
+}, { passive: false });
+
+// Double-click empty drawing area toggles gently between Full View <-> zoomed in
+$("#inspImgPane")?.addEventListener("dblclick", (e) => {
+  if (inspState.canvasTool === "add_balloon" || inspState.canvasTool === "rescan_region" || inspState.canvasTool === "move") return;
+  if (inspZoomState.mode === "fit") {
+    applyInspZoom(Math.min(2.0, Math.max(1.0, inspZoomState.scale * 1.45)), {
+      anchorClientX: e.clientX,
+      anchorClientY: e.clientY,
+    });
+  } else {
+    applyInspZoom("fit");
+  }
+});
+
+// Smart Auto-Grip Panning (NO button needed!)
+// - Click/tap (<6px move) selects balloons normally
+// - Click/tap & drag (>=6px move) automatically turns into hand-grip & pans smoothly
+// - Releasing automatically turns off hand-grip
+// - Touch screens: 1-finger drag pans, 2-finger pinch zooms smoothly!
+(() => {
+  const pane = $("#inspImgPane");
+  if (!pane) return;
+  const DRAG_THRESHOLD = 5;
+  const canAutoPan = () => {
+    if (inspZoomState.spaceHeld || inspZoomState.toolPanMode) return true;
+    const isSelect = !inspState.canvasTool || inspState.canvasTool === "select";
+    return isSelect && pane.classList.contains("is-zoomed");
+  };
+
+  // Mouse smart drag (Left-drag in view/Move mode, Right-drag or Middle-drag ANYTIME including Add Balloon & Rescan!)
+  pane.addEventListener("mousedown", (e) => {
+    const middlePan = e.button === 1;
+    const rightPan = e.button === 2;
+    const smartLeftPan = e.button === 0 && canAutoPan();
+    if (!middlePan && !rightPan && !smartLeftPan) return;
+    if (middlePan) e.preventDefault();
+    inspZoomState.armed = true;
+    inspZoomState.dragging = middlePan;
+    inspZoomState.didDrag = false;
+    inspZoomState.suppressCtxMenu = false;
+    inspZoomState.dragButton = e.button;
+    inspZoomState.startX = e.clientX;
+    inspZoomState.startY = e.clientY;
+    inspZoomState.scrollL = pane.scrollLeft;
+    inspZoomState.scrollT = pane.scrollTop;
+    if (middlePan) pane.classList.add("is-panning");
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (!inspZoomState.armed) return;
+    const dx = e.clientX - inspZoomState.startX;
+    const dy = e.clientY - inspZoomState.startY;
+    if (!inspZoomState.dragging) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      inspZoomState.dragging = true;
+      inspZoomState.didDrag = true;
+      if (inspZoomState.dragButton === 2) inspZoomState.suppressCtxMenu = true;
+      pane.classList.add("is-panning");
+    }
+    pane.scrollLeft = inspZoomState.scrollL - dx;
+    pane.scrollTop = inspZoomState.scrollT - dy;
+  });
+
+  const endMousePan = () => {
+    if (!inspZoomState.armed && !inspZoomState.dragging) return;
+    inspZoomState.armed = false;
+    inspZoomState.dragging = false;
+    pane.classList.remove("is-panning");
+  };
+  window.addEventListener("mouseup", endMousePan);
+  window.addEventListener("blur", endMousePan);
+
+  // Suppress browser context menu only when user right-click dragged to pan
+  pane.addEventListener("contextmenu", (e) => {
+    if (inspZoomState.suppressCtxMenu) {
+      e.preventDefault();
+      inspZoomState.suppressCtxMenu = false;
+    }
+  });
+
+  // Swallow accidental click event right after a drag-pan
+  pane.addEventListener("click", (e) => {
+    if (inspZoomState.didDrag) {
+      e.stopPropagation();
+      e.preventDefault();
+      inspZoomState.didDrag = false;
+    }
+  }, true);
+
+  // Touch support: 1-finger drag pans, 2-finger pinch zooms gently
+  let touchPanActive = false;
+  let pinchStartDist = 0;
+  let pinchStartScale = 1;
+  pane.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 2) {
+      touchPanActive = false;
+      const [a, b] = [e.touches[0], e.touches[1]];
+      pinchStartDist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      pinchStartScale = inspZoomState.scale;
+    } else if (e.touches.length === 1 && canAutoPan()) {
+      touchPanActive = true;
+      inspZoomState.startX = e.touches[0].clientX;
+      inspZoomState.startY = e.touches[0].clientY;
+      inspZoomState.scrollL = pane.scrollLeft;
+      inspZoomState.scrollT = pane.scrollTop;
+      pane.classList.add("is-panning");
+    }
+  }, { passive: true });
+  pane.addEventListener("touchmove", (e) => {
+    if (e.touches.length === 2 && pinchStartDist > 10) {
+      e.preventDefault();
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY);
+      const midX = (a.clientX + b.clientX) / 2;
+      const midY = (a.clientY + b.clientY) / 2;
+      // Gentle damped pinch zoom
+      const ratio = Math.pow(dist / pinchStartDist, 0.8);
+      applyInspZoom(pinchStartScale * ratio, { anchorClientX: midX, anchorClientY: midY });
+    } else if (touchPanActive && e.touches.length === 1) {
+      e.preventDefault();
+      pane.scrollLeft = inspZoomState.scrollL - (e.touches[0].clientX - inspZoomState.startX);
+      pane.scrollTop = inspZoomState.scrollT - (e.touches[0].clientY - inspZoomState.startY);
+    }
+  }, { passive: false });
+  const endTouch = () => {
+    touchPanActive = false;
+    pinchStartDist = 0;
+    pane.classList.remove("is-panning");
+  };
+  pane.addEventListener("touchend", endTouch);
+  pane.addEventListener("touchcancel", endTouch);
+
+  // Re-fit automatically when tab becomes visible or sidebar toggles
+  if (typeof ResizeObserver !== "undefined") {
+    new ResizeObserver(() => {
+      if (inspZoomState.mode === "fit" && pane.clientWidth > 0 && pane.clientHeight > 0) {
+        applyInspZoom("fit");
+      }
+    }).observe(pane);
+  }
+})();
+
+// Keyboard shortcuts when viewing Drawing Ballooning (Screen 2)
+document.addEventListener("keydown", (e) => {
+  const tag = e.target?.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+  const sec2 = document.querySelector('section.screen[data-screen="2"]');
+  if (!sec2 || sec2.hidden) return;
+  if (e.code === "Space" && !inspZoomState.spaceHeld) {
+    inspZoomState.spaceHeld = true;
+    e.preventDefault();
+    updateInspZoomUI();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.key === "Escape" && inspState.popupRowId) { hideInspValuePopup(); return; }
+  if (e.key === "+" || e.key === "=") { e.preventDefault(); stepInspZoom(1); }
+  else if (e.key === "-" || e.key === "_") { e.preventDefault(); stepInspZoom(-1); }
+  else if (e.key === "0") { e.preventDefault(); applyInspZoom("fit"); }
+  else if (e.key === "1") { e.preventDefault(); applyInspZoom(1); }
+});
+document.addEventListener("keyup", (e) => {
+  if (e.code === "Space" && inspZoomState.spaceHeld) {
+    inspZoomState.spaceHeld = false;
+    updateInspZoomUI();
+  }
+});
+window.addEventListener("blur", () => {
+  if (inspZoomState.spaceHeld) {
+    inspZoomState.spaceHeld = false;
+    updateInspZoomUI();
+  }
+});
 
 function setBallooningFullDiagram(full) {
   const grid = $("#ballooningGrid");
@@ -4287,7 +5440,10 @@ function setBallooningFullDiagram(full) {
     localStorage.setItem("nanvi_ballooning_full", isFull ? "1" : "0");
   } catch { /* ignore storage errors */ }
   requestAnimationFrame(() => {
-    syncInspCanvasSize();
+    applyInspZoom("fit");
+    if (isFull) {
+      grid.closest(".card, section.screen")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
     window.dispatchEvent(new Event("resize"));
   });
 }
@@ -4650,7 +5806,7 @@ async function renderExports() {
         return `<div class="ex"><div class="fmt">${n}</div><p>${d}</p>${href
           ? `<a class="btn primary" href="${href}" download>Download .${k}</a>`
           : `<button class="btn" disabled>Build 3D from table first</button>`
-        }</div>`;
+          }</div>`;
       }
     )
     .join("");
@@ -4912,7 +6068,7 @@ async function renderManufacturingFeasibility({ skipReloadInspection = false, ke
 
   updateMfgFeasBadge(params);
   if (currentMfgSubTab === "egf01" && !keepFocus) {
-    renderEgf01Report(false).catch(() => {});
+    renderEgf01Report(false).catch(() => { });
   }
 
   const tbody = $("#mfgFeasTbl tbody");
@@ -4925,7 +6081,7 @@ async function renderManufacturingFeasibility({ skipReloadInspection = false, ke
     return `
     <tr data-pid="${esc(r.id)}" data-pkey="${esc(r.parameter_key || r.parameter || "")}" data-insp-id="${esc(inspId)}">
       <td><b>${esc(r.balloon_number || r.serial_number)}</b></td>
-      <td style="min-width:170px"><input type="text" class="feas-comment-inp mf-pdesc" value="${esc(r.parameter_description || "")}" placeholder="Name / Part Description..." style="min-width:165px"/></td>
+      <td style="min-width:170px"><input type="text" class="feas-comment-inp mf-pdesc" value="${esc(r.parameter_description || "")}" placeholder="Name..." style="min-width:165px"/></td>
       <td><span class="spec-immutable" title="${esc(r.original_value || "")}">${esc(r.original_value || "")}</span></td>
       <td><input type="text" class="feas-comment-inp mf-msys" list="measSystemSuggestions" value="${esc(r.measurement_system || "")}" placeholder="Type to search or enter tool..." style="min-width:190px"/></td>
       <td>${renderFeasSelectHtml(r.measurement_feasibility, "mf-mstatus")}</td>
@@ -4984,7 +6140,7 @@ async function saveManufacturingFeasibility({ silentToast = false, keepFocus = f
     if (!keepFocus) {
       await renderManufacturingFeasibility({ skipReloadInspection: true, keepFocus: false });
     }
-    renderDims().catch(() => {});
+    renderDims().catch(() => { });
     if (!silentToast) {
       toast("Unified Measurement & Manufacturing feasibility decisions synced across entire application!");
     }
@@ -5266,14 +6422,14 @@ $("#gdtSymbolPicker")?.addEventListener("click", (e) => {
   if (!cur.trim()) {
     inp.value = `[${sym}|0.05|A]`;
     inp.focus();
-    try { inp.setSelectionRange(3, 7); } catch {}
+    try { inp.setSelectionRange(3, 7); } catch { }
   } else {
     const start = inp.selectionStart ?? cur.length;
     const end = inp.selectionEnd ?? cur.length;
     inp.value = cur.slice(0, start) + sym + cur.slice(end);
     inp.focus();
     const pos = start + sym.length;
-    try { inp.setSelectionRange(pos, pos); } catch {}
+    try { inp.setSelectionRange(pos, pos); } catch { }
   }
 });
 
@@ -5676,11 +6832,17 @@ $("#egf01PreviewPdfBtn")?.addEventListener("click", openEgf01PreviewWithSync);
 document.addEventListener("input", (e) => {
   const ta = e.target.closest("textarea.feas-comment-inp");
   if (!ta) return;
+  const xlShell = ta.closest(".xl-sheet-shell");
+  if (xlShell && xlShell.dataset.xlWrap !== "1") {
+    ta.style.height = "";
+    return;
+  }
   ta.style.height = "auto";
-  ta.style.height = `${Math.max(54, Math.min(180, ta.scrollHeight + 2))}px`;
+  ta.style.height = `${Math.max(xlShell ? 28 : 54, Math.min(180, ta.scrollHeight + 2))}px`;
 });
 
 initUxSuite({ go, toast, switchQuoteView, switchMfgSubTab });
+initAllExcelGrids();
 
 function installExcelGridNavigation(tableSelector) {
   const tbl = document.querySelector(tableSelector);
@@ -5730,7 +6892,7 @@ function installExcelGridNavigation(tableSelector) {
     if (el.tagName === "INPUT" && ["text", "search", "tel", "url"].includes((el.type || "text").toLowerCase())) {
       try {
         el.select();
-      } catch {}
+      } catch { }
     }
     ensureCellVisible(el);
   }
@@ -5748,13 +6910,13 @@ function installExcelGridNavigation(tableSelector) {
       const len = (target.value || "").length;
       try {
         target.setSelectionRange(len, len);
-      } catch {}
+      } catch { }
       return;
     }
     if (key === "Escape" && target.tagName === "INPUT") {
       try {
         target.select();
-      } catch {}
+      } catch { }
       return;
     }
 
@@ -7192,14 +8354,14 @@ function renderAdminUsersTable() {
   const meId = state.user?.id || "";
   tbody.innerHTML = filtered.length
     ? filtered
-        .map((u) => {
-          const isSelf = u.id === meId;
-          const projCnt = Number(u.project_count ?? 0);
-          const quoteCnt = Number(u.quotation_count ?? 0);
-          const roleOpts = ["Tier 1", "Tier 2", "Tier 3", "Tier 4", "Admin"]
-            .map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${esc(getRoleDisplayName(r))}</option>`)
-            .join("");
-          return `
+      .map((u) => {
+        const isSelf = u.id === meId;
+        const projCnt = Number(u.project_count ?? 0);
+        const quoteCnt = Number(u.quotation_count ?? 0);
+        const roleOpts = ["Tier 1", "Tier 2", "Tier 3", "Tier 4", "Admin"]
+          .map((r) => `<option value="${r}" ${u.role === r ? "selected" : ""}>${esc(getRoleDisplayName(r))}</option>`)
+          .join("");
+        return `
             <tr data-uid="${esc(u.id)}">
               <td>
                 <div class="adm-user-cell">
@@ -7229,18 +8391,17 @@ function renderAdminUsersTable() {
                 <div class="adm-actions-row">
                   <button type="button" class="btn sm" data-adm-edit="${esc(u.id)}">Edit</button>
                   <button type="button" class="btn sm" data-adm-reset-pw="${esc(u.id)}" title="Generate new password and send to user email">Reset &amp; Email PW</button>
-                  ${
-                    u.is_active
-                      ? `<button type="button" class="btn sm warn-btn" data-adm-revoke="${esc(u.id)}" ${isSelf ? "disabled" : ""}>Revoke</button>`
-                      : `<button type="button" class="btn sm accent-green" data-adm-reinstate="${esc(u.id)}">Reinstate</button>`
-                  }
+                  ${u.is_active
+            ? `<button type="button" class="btn sm warn-btn" data-adm-revoke="${esc(u.id)}" ${isSelf ? "disabled" : ""}>Revoke</button>`
+            : `<button type="button" class="btn sm accent-green" data-adm-reinstate="${esc(u.id)}">Reinstate</button>`
+          }
                   <button type="button" class="btn sm danger-btn" data-adm-delete="${esc(u.id)}" ${isSelf ? "disabled" : ""}>Delete</button>
                 </div>
               </td>
             </tr>
           `;
-        })
-        .join("")
+      })
+      .join("")
     : `<tr><td colspan="5" class="hint" style="padding:18px;text-align:center">No matching users found.</td></tr>`;
 }
 
@@ -7269,9 +8430,9 @@ function formatLogDetailsHtml(item) {
     <div class="adm-log-kv-wrap">
       <div class="mfq-lbl" style="margin-bottom:6px">Full Recorded Data &amp; Output Payload</div>
       ${detailRows
-        ? `<table class="adm-excel-detail-tbl"><tbody>${detailRows}</tbody></table>`
-        : `<div class="hint">No additional payload details recorded.</div>`
-      }
+      ? `<table class="adm-excel-detail-tbl"><tbody>${detailRows}</tbody></table>`
+      : `<div class="hint">No additional payload details recorded.</div>`
+    }
     </div>
   `;
 }
@@ -7299,9 +8460,9 @@ function renderActivityLogTable() {
   if ($("#admLogCountKpi")) $("#admLogCountKpi").textContent = rows.length;
   tbody.innerHTML = rows.length
     ? rows.map((r, i) => {
-        const dtStr = r.created_at ? new Date(r.created_at + "Z").toLocaleString() : r.log_date;
-        const stCls = r.status === "failed" ? "bad" : r.status === "warning" ? "warn" : "ok";
-        return `
+      const dtStr = r.created_at ? new Date(r.created_at + "Z").toLocaleString() : r.log_date;
+      const stCls = r.status === "failed" ? "bad" : r.status === "warning" ? "warn" : "ok";
+      return `
           <tr data-log-id="${esc(r.id)}" title="Click row to view complete data">
             <td class="xl-idx">${i + 1}</td>
             <td class="xl-mono">${esc(dtStr)}</td>
@@ -7314,7 +8475,7 @@ function renderActivityLogTable() {
             <td><span class="badge ${stCls}">${esc(r.status || "success")}</span></td>
           </tr>
         `;
-      }).join("")
+    }).join("")
     : `<tr><td colspan="9" class="hint" style="padding:20px;text-align:center">No activity records match the selected date/filters yet.</td></tr>`;
 }
 
@@ -7427,7 +8588,7 @@ function initAdminPanel() {
     $("#admRefreshBtn")?.addEventListener("click", () => {
       const jobs = [loadAdminUsers()];
       if (canViewAuditLogs(state.user)) jobs.push(loadActivityLogs());
-      Promise.all(jobs).catch(() => {});
+      Promise.all(jobs).catch(() => { });
     });
     $("#admUserSearch")?.addEventListener("input", renderAdminUsersTable);
     $("#admRoleFilter")?.addEventListener("change", renderAdminUsersTable);
@@ -7438,11 +8599,11 @@ function initAdminPanel() {
     $("#admEditCloseBtn")?.addEventListener("click", closeAdmEditModal);
     $("#admEditCancelBtn")?.addEventListener("click", closeAdmEditModal);
 
-    $("#logDateSelect")?.addEventListener("change", () => loadActivityLogs(true).catch(() => {}));
-    $("#logUserSelect")?.addEventListener("change", () => loadActivityLogs(true).catch(() => {}));
-    $("#logCatSelect")?.addEventListener("change", () => loadActivityLogs(true).catch(() => {}));
-    $("#logSearchInput")?.addEventListener("input", () => loadActivityLogs(true).catch(() => {}));
-    $("#logRefreshBtn")?.addEventListener("click", () => loadActivityLogs(true).catch(() => {}));
+    $("#logDateSelect")?.addEventListener("change", () => loadActivityLogs(true).catch(() => { }));
+    $("#logUserSelect")?.addEventListener("change", () => loadActivityLogs(true).catch(() => { }));
+    $("#logCatSelect")?.addEventListener("change", () => loadActivityLogs(true).catch(() => { }));
+    $("#logSearchInput")?.addEventListener("input", () => loadActivityLogs(true).catch(() => { }));
+    $("#logRefreshBtn")?.addEventListener("click", () => loadActivityLogs(true).catch(() => { }));
     $("#admLogExcelTbl")?.addEventListener("click", (e) => {
       const row = e.target.closest("tr[data-log-id]");
       if (row) openActivityLogDetail(row.dataset.logId);
@@ -7455,7 +8616,7 @@ function initAdminPanel() {
     });
     $("#admLogCopyBtn")?.addEventListener("click", () => {
       if (adminState.lastLogDetailJson) {
-        navigator.clipboard?.writeText(adminState.lastLogDetailJson).then(() => toast("Activity JSON copied!")).catch(() => {});
+        navigator.clipboard?.writeText(adminState.lastLogDetailJson).then(() => toast("Activity JSON copied!")).catch(() => { });
       }
     });
 
@@ -7649,7 +8810,7 @@ function initAdminPanel() {
         if (tok) {
           api(`/auth/verify-session?token=${encodeURIComponent(tok)}`).then((vr) => {
             if (vr?.valid && vr.user) setAuthenticatedUser(vr.user, tok, !!localStorage.getItem(AUTH_TOKEN_KEY));
-          }).catch(() => {});
+          }).catch(() => { });
         }
         toast(`Saved '${display_name}' permissions and synced Login dropdown.`);
       } catch (err) {
@@ -7682,12 +8843,12 @@ function initAdminPanel() {
 
   switchAdminTab(isAdminUser(state.user) ? adminState.activeTab : (canViewAuditLogs(state.user) ? "logs" : "create"));
   loadAdminUsers().catch((err) => toast(err.message || "Failed to load users", true));
-  if (canViewAuditLogs(state.user)) loadActivityLogs(true).catch(() => {});
+  if (canViewAuditLogs(state.user)) loadActivityLogs(true).catch(() => { });
 }
 
 buildStepper();
 initAuthListeners();
-refreshDynamicRoles().catch(() => {});
+refreshDynamicRoles().catch(() => { });
 const activeUser = getAuthenticatedUser();
 if (!activeUser) {
   setLockedUI();
@@ -7706,7 +8867,7 @@ if (!activeUser) {
           setAuthenticatedUser(res.user, tok, !!localStorage.getItem(AUTH_TOKEN_KEY));
         }
       })
-      .catch(() => {});
+      .catch(() => { });
   } else {
     logoutUser(true);
   }

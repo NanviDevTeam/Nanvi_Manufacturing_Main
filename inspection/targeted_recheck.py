@@ -153,15 +153,33 @@ def _is_view_header_or_rev_noise(text: str) -> bool:
         return True
     if re.search(r"\b(?:SCALE\s*\d+\s*[:/]\s*\d+|VIEW\s+(?:IN|AT)\s+|DETAIL\s+[A-Z]\b|SECTION\s+[A-Z]\s*[-–]?\s*[A-Z]\b|CIRCLE\s+[A-Z]\b)", s, re.I):
         return True
+    # Revision-table headers/rows leaked when a balloon sits just left of the table border
+    if re.search(r"\b(?:ZONE\s+REV|REV(?:ISION)?\s+HISTORY|ECR\s*/?\s*ECN|REPOSITIONED|REMOVED\s+DIMENSION|ADDED\s+DIMENSION|PROTOTYPE\s+RELEASE)\b", s, re.I):
+        return True
     return False
 
 
-def _read_note_line_right_of_pill(gray: np.ndarray, pill_bb: Sequence[float], tokens: Sequence[dict[str, Any]], max_right_px: int = 520) -> tuple[str, list[int] | None]:
+def _read_note_line_right_of_pill(
+    gray: np.ndarray,
+    pill_bb: Sequence[float],
+    tokens: Sequence[dict[str, Any]],
+    max_right_px: int = 520,
+    excluded_boxes: Sequence[Sequence[float]] = (),
+) -> tuple[str, list[int] | None]:
     """Assemble text tokens sitting directly right of a recovered note-stack pill (or crop-OCR that band)."""
     H, W = gray.shape[:2]
     max_span = min(int(max_right_px), max(220, int(0.18 * W)))
     px, py, pw, ph = [float(v) for v in pill_bb[:4]]
     pcy = py + ph * 0.5
+
+    def _in_excl(bx_c: float, by_c: float) -> bool:
+        return any(
+            eb and len(eb) >= 4
+            and (float(eb[0]) - 6.0) <= bx_c <= (float(eb[0]) + float(eb[2]) + 6.0)
+            and (float(eb[1]) - 6.0) <= by_c <= (float(eb[1]) + float(eb[3]) + 6.0)
+            for eb in excluded_boxes
+        )
+
     def _assemble_leader_side_tokens(direction: str) -> tuple[str, list[int] | None, float]:
         """Find the nearest same-row token cluster on the given side ('R' or 'L'), bridging long horizontal leaders."""
         side_toks: list[dict[str, Any]] = []
@@ -172,6 +190,8 @@ def _read_note_line_right_of_pill(gray: np.ndarray, pill_bb: Sequence[float], to
                 continue
             tx, ty, tw, th = [float(v) for v in tb[:4]]
             tcy = ty + th * 0.5
+            if _in_excl(tx + tw * 0.5, tcy):
+                continue
             if abs(tcy - pcy) > max(24.0, ph * 0.90):
                 continue
             if direction == "R":
@@ -288,11 +308,16 @@ def _read_note_line_right_of_pill(gray: np.ndarray, pill_bb: Sequence[float], to
     ry0 = max(0, int(round(py - 4)))
     rx1 = min(W, int(round(rx0 + min(414, int(0.18 * W)))))
     ry1 = min(H, int(round(py + ph + 6)))
-    if rx1 - rx0 >= 40 and ry1 - ry0 >= 16:
-        ocr_t, ocr_c = _upscaled_ocr_text(gray, [rx0, ry0, rx1 - rx0, ry1 - ry0], pad=2, scale=2.0)
-        if ocr_t and ocr_c >= 0.55 and _is_valid_recheck_text(ocr_t):
-            est_w = min(rx1 - rx0, max(40, int(round(len(ocr_t.strip()) * max(10.0, ph * 0.62)))))
-            return (ocr_t, [rx0, ry0, est_w, ry1 - ry0])
+    if rx1 - rx0 >= 40 and ry1 - ry0 >= 16 and not _in_excl(rx0 + 20.0, (ry0 + ry1) * 0.5):
+        # Clip right edge before any excluded table (e.g. revision_table border just right of balloons 19..25)
+        for eb in excluded_boxes:
+            if eb and len(eb) >= 4 and float(eb[1]) <= pcy <= float(eb[1]) + float(eb[3]) and float(eb[0]) > rx0:
+                rx1 = min(rx1, int(round(float(eb[0]) - 6.0)))
+        if rx1 - rx0 >= 40:
+            ocr_t, ocr_c = _upscaled_ocr_text(gray, [rx0, ry0, rx1 - rx0, ry1 - ry0], pad=2, scale=2.0)
+            if ocr_t and ocr_c >= 0.55 and _is_valid_recheck_text(ocr_t):
+                est_w = min(rx1 - rx0, max(40, int(round(len(ocr_t.strip()) * max(10.0, ph * 0.62)))))
+                return (ocr_t, [rx0, ry0, est_w, ry1 - ry0])
     # Try directly to the LEFT of the pill (catches right-side balloons like '↗ 0.13 A [12] KEY'!)
     lx1 = max(0, int(round(px - 6 - end_pad)))
     lx0 = max(0, int(round(lx1 - min(414, int(0.16 * W)))))
@@ -567,7 +592,14 @@ def run_targeted_recheck(
                 for b in all_balloons
             ):
                 continue
-            note_txt, text_bb = _read_note_line_right_of_pill(gray, found_pill_bb, tok_list)
+            _excl_rc = [
+                eb for eb in (
+                    ((layout or {}).get("revision_table") or {}).get("bbox"),
+                    ((layout or {}).get("title_block") or {}).get("bbox"),
+                )
+                if isinstance(eb, (list, tuple)) and len(eb) >= 4
+            ]
+            note_txt, text_bb = _read_note_line_right_of_pill(gray, found_pill_bb, tok_list, excluded_boxes=_excl_rc)
             # Reject recovered snippets that contain a revision-circle code or duplicate a view header
             if note_txt and re.search(r"\(\s*[A-HJ-Z]0\d\s*\)", note_txt, re.I):
                 note_txt = ""

@@ -2247,7 +2247,7 @@ def ingest_drawing(file_path: str | Path, max_pages: int = 5, force_ocr: bool = 
                                             sx0, sy0 = int(round(p0.x * scale)), int(round(p0.y * scale))
                                             sx1, sy1 = int(round(p1.x * scale)), int(round(p1.y * scale))
                                             seg_len = math.hypot(sx1 - sx0, sy1 - sy0)
-                                            if 6.0 <= seg_len <= 0.55 * max_dim:
+                                            if 1.5 <= seg_len <= 0.65 * max_dim:
                                                 vec_segs.append([sx0, sy0, sx1, sy1])
                             except Exception:
                                 vec_segs = []

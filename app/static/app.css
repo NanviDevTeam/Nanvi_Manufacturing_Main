@@ -512,12 +512,14 @@ main {
 }
 
 .grid2.ballooning-full .insp-img-pane {
-  max-height: calc(100vh - 210px);
+  height: calc(100vh - 205px);
+  max-height: calc(100vh - 175px);
+  min-height: 360px;
 }
 
 .grid2.ballooning-full .insp-canvas-stage,
 .grid2.ballooning-full .insp-canvas-stage img {
-  width: 100%;
+  width: auto;
 }
 
 .card {
@@ -8575,4 +8577,349 @@ body.dark-theme .adm-excel-tbl thead th {
   border-color: var(--acc);
   background: var(--acc-soft);
   transform: translateY(-1px);
+}
+
+/* Simple High-Contrast Drawing Zoom Controls (friendly for non-tech users) */
+.hud-zoom-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #ffffff;
+  border: 1px solid rgba(148, 163, 184, 0.55);
+  border-radius: 999px;
+  padding: 3px 5px;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.25);
+}
+
+.hud-zbtn,
+.hud-zval {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: #0b1c30;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.1s ease;
+  white-space: nowrap;
+}
+
+.hud-zval {
+  min-width: 48px;
+  padding: 0 8px;
+  background: transparent;
+  color: #005062;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: default;
+}
+
+.hud-zbtn:hover {
+  background: #e2e8f0;
+  border-color: #94a3b8;
+  color: #0b1c30;
+}
+
+.hud-zbtn:active {
+  transform: scale(0.97);
+}
+
+.hud-zbtn.active {
+  background: #005062;
+  border-color: #005062;
+  color: #ffffff;
+}
+
+.hud-zsep {
+  width: 1px;
+  height: 16px;
+  background: #cbd5e1;
+  margin: 0 2px;
+}
+
+/* Viewport flex centering when Fit; top-left align when zoomed so all 4 edges scroll/pan cleanly */
+#inspImgPane {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 8px;
+  position: relative;
+}
+
+#inspImgPane.is-zoomed {
+  align-items: flex-start;
+  justify-content: flex-start;
+}
+
+#inspImgPane .insp-canvas-stage {
+  flex-shrink: 0;
+  margin: auto;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+#inspImgPane.is-zoomed .insp-canvas-stage {
+  margin: 0;
+}
+
+#inspImgPane #inspReviewImg {
+  display: block;
+  max-width: none !important;
+  max-height: none !important;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+#inspImgPane #inspImgCanvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: auto;
+  bottom: auto;
+  max-width: none !important;
+  max-height: none !important;
+}
+
+#inspImgPane.is-zoomed:not(.tool-busy) {
+  cursor: grab;
+}
+
+#inspImgPane.is-panning,
+#inspImgPane.is-panning canvas,
+#inspImgPane.pan-mode,
+#inspImgPane.pan-mode canvas {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
+#inspImgPane.is-panning canvas,
+#inspImgPane.pan-mode canvas {
+  pointer-events: none;
+}
+
+/* Quick floating popup when clicking a balloon/value directly on the diagram */
+.insp-value-popup {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 25;
+  min-width: 152px;
+  max-width: 280px;
+  padding: 8px 10px 9px;
+  border-radius: 10px;
+  border: 1.5px solid rgba(12, 105, 128, 0.35);
+  background: rgba(255, 255, 255, 0.97);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.18), 0 2px 6px rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+  text-align: left;
+  line-height: 1.3;
+  user-select: text;
+  pointer-events: auto;
+  animation: ivpPopIn 140ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.insp-value-popup[hidden] {
+  display: none !important;
+}
+
+@keyframes ivpPopIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.insp-value-popup .ivp-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+}
+
+.insp-value-popup .ivp-balloon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+  background: #0c6980;
+  white-space: nowrap;
+}
+
+.insp-value-popup .ivp-review {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+  color: #b91c1c;
+  background: #fee2e2;
+  border: 1px solid #fca5a5;
+  white-space: nowrap;
+}
+
+.insp-value-popup .ivp-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.insp-value-popup .ivp-icon-btn,
+.insp-value-popup .ivp-close {
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #64748b;
+  font-size: 15px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.insp-value-popup .ivp-close:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+.insp-value-popup .ivp-jump {
+  color: #0c6980;
+}
+
+.insp-value-popup .ivp-jump:hover {
+  background: rgba(12, 105, 128, 0.14);
+  color: #084c5e;
+  transform: translate(0.5px, -0.5px);
+}
+
+/* Highlight pulse when jumping from diagram popup to Characteristics table row */
+.insp-tbl tbody tr {
+  scroll-margin-top: 44px;
+}
+
+.insp-tbl tr.row-jump-flash td {
+  animation: inspRowJumpFlash 2.2s ease-out;
+}
+
+@keyframes inspRowJumpFlash {
+  0% {
+    background: rgba(14, 165, 233, 0.36) !important;
+    box-shadow: inset 0 2px 0 #0284c7, inset 0 -2px 0 #0284c7;
+  }
+  30% {
+    background: rgba(14, 165, 233, 0.24) !important;
+    box-shadow: inset 0 2px 0 #0284c7, inset 0 -2px 0 #0284c7;
+  }
+  55% {
+    background: rgba(14, 165, 233, 0.34) !important;
+    box-shadow: inset 0 2px 0 #0284c7, inset 0 -2px 0 #0284c7;
+  }
+  100% {
+    background: rgba(37, 99, 235, 0.14);
+    box-shadow: inset 0 1px 0 #2563eb, inset 0 -1px 0 #2563eb;
+  }
+}
+
+.insp-value-popup .ivp-value {
+  font-size: 15px;
+  font-weight: 700;
+  color: #0f172a;
+  word-break: break-word;
+  font-variant-numeric: tabular-nums;
+}
+
+.insp-value-popup .ivp-meta {
+  margin-top: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+body.dark-theme .insp-value-popup {
+  background: rgba(15, 23, 42, 0.96);
+  border-color: rgba(34, 211, 238, 0.45);
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5), 0 0 14px rgba(34, 211, 238, 0.14);
+  color: #f1f5f9;
+}
+
+body.dark-theme .insp-value-popup .ivp-value {
+  color: #f8fafc;
+}
+
+body.dark-theme .insp-value-popup .ivp-meta {
+  color: #94a3b8;
+}
+
+body.dark-theme .insp-value-popup .ivp-icon-btn,
+body.dark-theme .insp-value-popup .ivp-close {
+  color: #94a3b8;
+}
+
+body.dark-theme .insp-value-popup .ivp-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #f8fafc;
+}
+
+body.dark-theme .insp-value-popup .ivp-jump {
+  color: #22d3ee;
+}
+
+body.dark-theme .insp-value-popup .ivp-jump:hover {
+  background: rgba(34, 211, 238, 0.18);
+  color: #67e8f9;
+}
+
+body.dark-theme .insp-value-popup .ivp-review {
+  color: #fca5a5;
+  background: rgba(220, 38, 38, 0.2);
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+@media (max-width: 980px) {
+  .cad-hud-tags {
+    display: none;
+  }
+}
+
+/* Hidden Ballooning UI controls & status banners (kept in DOM, not removed) */
+#inspCanvasModeSeg button[data-tool="draw"],
+#inspImgModeSeg button[data-mode="overlay"],
+#imgToggle,
+#inspGateBadge,
+#inspSheetCountBadge,
+#inspReviewBadge,
+#inspFeedbackBadge,
+[data-screen="2"] .legend,
+#inspVerifBanner,
+#inspHybridBanner,
+#inspMetaSummary {
+  display: none !important;
 }

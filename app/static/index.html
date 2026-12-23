@@ -20,7 +20,8 @@
     rel="stylesheet">
   <link href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block"
     rel="stylesheet">
-  <link rel="stylesheet" href="/static/app.css?v=3.0.10" />
+  <link rel="stylesheet" href="/static/app.css?v=3.0.19" />
+  <link rel="stylesheet" href="/static/excel-grid.css?v=2.3.4" />
   <link rel="stylesheet" href="/static/website.css?v=3.0.3" />
   <script type="importmap">{"imports":{"three":"/static/vendor/three.module.js"}}</script>
   <script src="/static/media-config.js?v=1.2.1"></script>
@@ -1517,7 +1518,8 @@
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
               <span class="badge warn" id="inspGateBadge" title="Zero-guess approval gate status">DRAFT</span>
-              <span class="badge info" id="inspSheetCountBadge" title="Detected sheets in uploaded file">Sheet 1 of 1</span>
+              <span class="badge info" id="inspSheetCountBadge" title="Detected sheets in uploaded file">Sheet 1 of
+                1</span>
               <span class="badge warn" id="inspReviewBadge">Needs Review: 0</span>
               <span class="badge info" id="inspFeedbackBadge">YOLO Feedback Saved: 0</span>
               <button type="button" class="btn sm" id="toggleGeomPaneBtn"
@@ -1527,13 +1529,17 @@
             </div>
           </div>
 
-          <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:space-between;margin-bottom:8px">
+          <div class="row" id="inspMainToolbar"
+            style="gap:6px;flex-wrap:wrap;justify-content:space-between;margin-bottom:8px">
             <div class="seg" id="inspCanvasModeSeg">
               <button type="button" data-tool="select" class="on">Select / Highlight</button>
               <button type="button" data-tool="add_balloon"
                 title="Click, draw a box on any value, then confirm to create its balloon &amp; add to table">+ Add
                 Balloon</button>
               <button type="button" data-tool="draw">+ Draw Box (OCR Add)</button>
+              <button type="button" data-tool="rescan_region"
+                title="Drag a box around any wrong or missed region to rescan and update ONLY that area">Rescan
+                Area</button>
               <button type="button" data-tool="move">Move Selected Box</button>
             </div>
             <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center">
@@ -1543,6 +1549,7 @@
                   title="Clean uncluttered boxes &amp; numbered balloons formatted for shop-floor printing">Print Sheet
                   (Shop Floor)</button>
                 <button type="button" data-mode="original">Original Sheet</button>
+                <button type="button" data-k="preview">Preview</button>
               </div>
               <button type="button" class="btn sm" id="inspPrintSheetBtn"
                 title="Print uncluttered shop-floor ballooned sheet"><span class="material-symbols-outlined"
@@ -1634,11 +1641,67 @@
                 </div>
               </div>
               <div class="seg" id="imgToggle">
-                <button type="button" data-k="preview">Preview</button>
                 <button type="button" data-k="enhanced">Enhanced</button>
                 <button type="button" data-k="annotated" title="Interactive Red/Yellow ROI selector">ROI Zones</button>
               </div>
             </div>
+          </div>
+
+          <div class="insp-selected-bar" id="inspRescanQueueBar"
+            style="margin-bottom:8px;background:#faf5ff;border:1px solid #d8b4fe;flex-direction:column;align-items:stretch;gap:8px" hidden>
+            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;width:100%;justify-content:space-between">
+              <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
+                <strong style="color:#6b21a8" id="inspRescanQueueCount">Rescan Queue (0)</strong>
+                <div class="seg" data-insp-submode-bar style="margin:0">
+                  <button type="button" class="on" data-submode="draw" title="Click and drag to mark boxes">Draw Box</button>
+                  <button type="button" data-submode="pan" title="Click and drag to move the drawing around">Move</button>
+                </div>
+                <label class="row" style="gap:4px;align-items:center;font-size:12px"
+                  title="Skips EasyOCR when RapidOCR and Tesseract already agree — ~3x faster">
+                  <input type="checkbox" id="inspRescanFastChk" checked />
+                  <span>Fast (auto-escalate)</span>
+                </label>
+                <label class="row" style="gap:4px;align-items:center;font-size:12px"
+                  title="Leave unchecked for instant overlay updates; check to rebuild Excel/PDF/AS9102 immediately">
+                  <input type="checkbox" id="inspRescanRebuildReportsChk" />
+                  <span>Rebuild PDF/Excel</span>
+                </label>
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+                <button type="button" class="btn sm" id="inspRescanRunAllBtn"
+                  style="background:#7e22ce;color:#fff;border-color:#7e22ce">Scan All</button>
+                <button type="button" class="btn sm primary" id="inspRescanApplyBtn" hidden>Apply Changes</button>
+                <button type="button" class="btn sm" id="inspRescanUndoBtn">Undo</button>
+                <button type="button" class="btn sm" id="inspRescanClearBtn">Clear</button>
+                <button type="button" class="btn sm" id="inspRescanDoneBtn">Exit</button>
+              </div>
+            </div>
+            <div id="inspRescanPreviewList"
+              style="display:flex;flex-direction:column;gap:8px;max-height:280px;overflow-y:auto" hidden></div>
+          </div>
+
+          <div class="insp-selected-bar" id="inspAddBalloonBar"
+            style="margin-bottom:8px;background:#f0fdf4;border:1px solid #86efac;flex-direction:column;align-items:stretch;gap:6px" hidden>
+            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;width:100%;justify-content:space-between">
+              <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+                <strong style="color:#166534" id="inspAddBalloonTitle">+ Add Balloons (0):</strong>
+                <div class="seg" data-insp-submode-bar style="margin:0">
+                  <button type="button" class="on" data-submode="draw" title="Click and drag to mark boxes">Draw Box</button>
+                  <button type="button" data-submode="pan" title="Click and drag to move the drawing around">Move</button>
+                </div>
+                <span class="hint" id="inspAddBalloonHint" style="color:#166534;margin:0">Drag boxes around one or more
+                  values on the drawing below, review them, then click Confirm &amp; Add All.</span>
+              </div>
+              <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+                <button type="button" class="btn sm primary" id="inspConfirmAddBalloonBtn" hidden>Confirm &amp; Add
+                  All</button>
+                <button type="button" class="btn sm" id="inspUndoAddBalloonBtn" hidden>Undo</button>
+                <button type="button" class="btn sm" id="inspCancelAddBalloonBtn" hidden>Clear All</button>
+                <button type="button" class="btn sm" id="inspAddBalloonExitBtn">Exit</button>
+              </div>
+            </div>
+            <div id="inspAddBalloonList"
+              style="display:flex;flex-direction:column;gap:5px;max-height:185px;overflow-y:auto" hidden></div>
           </div>
 
           <div class="cad-hud-bezel">
@@ -1646,6 +1709,13 @@
               <div class="cad-hud-left">
                 <span class="hud-live-dot" aria-hidden="true"></span>
                 <span>2D_DRAWING_HUD // BALLOON_LAYER</span>
+              </div>
+              <div class="hud-zoom-bar" id="inspZoomBar" role="toolbar" aria-label="Drawing zoom controls">
+                <button type="button" class="hud-zbtn" id="inspZoomOutBtn" title="Make drawing smaller">&minus; Out</button>
+                <span class="hud-zval" id="inspZoomPctBtn" title="Current zoom size">50%</span>
+                <button type="button" class="hud-zbtn" id="inspZoomInBtn" title="Make drawing bigger">+ In</button>
+                <span class="hud-zsep" aria-hidden="true"></span>
+                <button type="button" class="hud-zbtn hud-ztxt active" id="inspZoomFitBtn" title="See the whole drawing on one screen">Full View</button>
               </div>
               <div class="cad-hud-tags">
                 <span class="cad-hud-chip">INTERACTIVE OCR</span>
@@ -1657,10 +1727,27 @@
                 <img id="inspReviewImg" alt="Inspection Drawing" />
                 <canvas id="inspImgCanvas"></canvas>
               </div>
+              <div class="insp-value-popup" id="inspValuePopup" role="dialog" aria-label="Selected balloon details" hidden>
+                <div class="ivp-head">
+                  <span class="ivp-balloon" id="ivpBalloon">#-</span>
+                  <span class="ivp-review" id="ivpReview" hidden>Review</span>
+                  <div class="ivp-actions">
+                    <button type="button" class="ivp-icon-btn ivp-jump" id="inspValuePopupJump" title="Open in table to edit" aria-label="Open in table to edit">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M7 17L17 7"></path>
+                        <path d="M8 7h9v9"></path>
+                      </svg>
+                    </button>
+                    <button type="button" class="ivp-icon-btn ivp-close" id="inspValuePopupClose" title="Close (Esc)" aria-label="Close popup">&times;</button>
+                  </div>
+                </div>
+                <div class="ivp-value" id="ivpValue">-</div>
+                <div class="ivp-meta" id="ivpMeta" hidden></div>
+              </div>
             </div>
             <div class="cad-hud-footer">
-              <span>ORTHOGRAPHIC SHEET VIEWPORT</span>
-              <span>CLICK CALLOUT TO INSPECT &middot; DRAG TO ADD / MOVE</span>
+              <span>DRAWING VIEW</span>
+              <span>Scroll to zoom &middot; Click &amp; drag to move drawing &middot; Click <b>Full View</b> to see everything</span>
             </div>
           </div>
 
@@ -1691,41 +1778,6 @@
             </div>
           </div>
 
-          <div class="insp-selected-bar" id="inspAddBalloonBar"
-            style="margin-top:8px;background:#f0fdf4;border:1px solid #86efac" hidden>
-            <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;width:100%;justify-content:space-between">
-              <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
-                <strong style="color:#166534">New Balloon Preview:</strong>
-                <label class="row" style="gap:4px;align-items:center;font-size:12px">
-                  <span>Balloon #</span>
-                  <input type="text" id="inspConfirmBalloonNum" class="inp sm" style="width:60px" />
-                </label>
-                <label class="row" style="gap:4px;align-items:center;font-size:12px">
-                  <span>Value</span>
-                  <input type="text" id="inspConfirmBalloonVal" class="inp sm" style="width:160px" />
-                </label>
-                <label class="row" style="gap:4px;align-items:center;font-size:12px">
-                  <span>Type</span>
-                  <select id="inspConfirmBalloonType" class="inp sm">
-                    <option value="linear">linear</option>
-                    <option value="diameter">diameter</option>
-                    <option value="radius">radius</option>
-                    <option value="angle">angle</option>
-                    <option value="chamfer">chamfer</option>
-                    <option value="gdt:frame">gdt</option>
-                    <option value="surface_finish">surface_finish</option>
-                    <option value="reference">reference</option>
-                    <option value="note">note</option>
-                  </select>
-                </label>
-              </div>
-              <div class="row" style="gap:6px;align-items:center">
-                <button type="button" class="btn sm primary" id="inspConfirmAddBalloonBtn">Confirm &amp; Add</button>
-                <button type="button" class="btn sm" id="inspCancelAddBalloonBtn">Cancel</button>
-              </div>
-            </div>
-          </div>
-
           <div class="insp-selected-bar" id="inspSelectedCalloutBar" style="margin-top:8px" hidden>
             <span id="inspSelectedCalloutText" class="hint">No callout selected.</span>
             <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
@@ -1753,21 +1805,32 @@
             </div>
           </div>
 
-          <div class="row" style="gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;padding:6px 10px;border:1px solid var(--border,#cbd5e1);border-radius:8px;background:var(--surface-container-low,#eff4ff);font-size:12px" id="inspProfileBar">
+          <div class="row"
+            style="gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:8px;padding:6px 10px;border:1px solid var(--border,#cbd5e1);border-radius:8px;background:var(--surface-container-low,#eff4ff);font-size:12px"
+            id="inspProfileBar">
             <strong style="color:var(--txt-primary,#0f172a)">Company Layout Profile</strong>
             <select id="inspProfileSelect" class="inp sm" style="min-width:170px">
               <option value="">Auto-detect layout</option>
             </select>
-            <button type="button" class="btn sm" id="inspApplyProfileBtn" title="Apply selected reusable company layout profile">Apply</button>
-            <button type="button" class="btn sm" id="inspSaveProfileBtn" title="Save this drawing's regions, units, and tolerances as a reusable profile for any future drawing from this company">Save as Profile</button>
+            <button type="button" class="btn sm" id="inspApplyProfileBtn"
+              title="Apply selected reusable company layout profile">Apply</button>
+            <button type="button" class="btn sm" id="inspSaveProfileBtn"
+              title="Save this drawing's regions, units, and tolerances as a reusable profile for any future drawing from this company">Save
+              as Profile</button>
             <span class="hint" style="margin:0 4px">|</span>
             <span class="hint" style="margin:0">Fix region:</span>
-            <button type="button" class="btn sm" data-region-tool="title_block" title="Drag a box around the Title Block">Title Block</button>
-            <button type="button" class="btn sm" data-region-tool="revision_table" title="Drag a box around the Revision History Table">Rev Table</button>
-            <button type="button" class="btn sm" data-region-tool="notes_area" title="Drag a box around the Notes Block">Notes</button>
-            <button type="button" class="btn sm" data-region-tool="legend" title="Drag a box around the Legend / Key Table">Legend</button>
+            <button type="button" class="btn sm" data-region-tool="title_block"
+              title="Drag a box around the Title Block">Title Block</button>
+            <button type="button" class="btn sm" data-region-tool="revision_table"
+              title="Drag a box around the Revision History Table">Rev Table</button>
+            <button type="button" class="btn sm" data-region-tool="notes_area"
+              title="Drag a box around the Notes Block">Notes</button>
+            <button type="button" class="btn sm" data-region-tool="legend"
+              title="Drag a box around the Legend / Key Table">Legend</button>
             <span class="hint" style="margin:0 4px">|</span>
-            <button type="button" class="btn sm" id="inspTargetedRecheckBtn" title="Recheck ONLY missing or duplicate balloon numbers without re-running the whole drawing">Recheck Missing / Dupes</button>
+            <button type="button" class="btn sm" id="inspTargetedRecheckBtn"
+              title="Recheck ONLY missing or duplicate balloon numbers without re-running the whole drawing">Recheck
+              Missing / Dupes</button>
           </div>
 
           <div class="legend" style="margin-top:8px">
@@ -1842,7 +1905,7 @@
                 <tr>
                   <th>Serial Number</th>
                   <th>Parameter</th>
-                  <th>Parameter Description</th>
+                  <th>Name</th>
                   <th>Specification</th>
                   <th>Measurement System</th>
                   <th>Feasibility Status</th>
@@ -1914,7 +1977,7 @@
               <div class="card-h" style="flex-wrap:wrap;gap:10px">
                 <div>
                   <h3>Editable Characteristics &amp; 3D Build Values Table</h3>
-                  <span class="hint">Edit <b>Name / Part Description</b>, <b>Category</b>, <b>Specification</b>,
+                  <span class="hint">Edit <b>Name</b>, <b>Category</b>, <b>Specification</b>,
                     <b>Description</b>, <b>Key Parameter</b>, <b>Unit</b>, <b>Nominal</b>, <b>Tol+</b>, <b>Tol-</b>, or
                     <b>Min</b> for engineering calculations &amp; 3D reconstruction. Original drawing specifications
                     remain
@@ -1922,7 +1985,7 @@
                 </div>
                 <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
                   <label class="row" style="gap:6px;font-size:12px;color:var(--txt-secondary);align-items:center"
-                    title="Which value column from the table is used to construct the 3D CAD solid">
+                    title="Which value column from the table is used to construct the 3D CAD solid" hidden>
                     <span>3D Build Basis</span>
                     <select id="inspValueMode" class="inp sm">
                       <option value="nominal" selected>Nominal (Default)</option>
@@ -1932,7 +1995,7 @@
                     </select>
                   </label>
                   <label class="row" style="gap:6px;font-size:12px;color:var(--txt-secondary);align-items:center"
-                    title="Auto-numbering order when drawing has no existing balloons">
+                    title="Auto-numbering order when drawing has no existing balloons" hidden>
                     <span>Numbering</span>
                     <select id="inspNumberingOrder" class="inp sm">
                       <option value="reading" selected>Reading order (default)</option>
@@ -1940,7 +2003,7 @@
                     </select>
                   </label>
                   <label class="row" style="gap:6px;font-size:12px;color:var(--txt-secondary);align-items:center"
-                    title="Fresh sequential ballooning ignores old printed balloon numbers so every diagram value is verified cleanly">
+                    title="Fresh sequential ballooning ignores old printed balloon numbers so every diagram value is verified cleanly" hidden>
                     <span>Balloons</span>
                     <select id="inspBalloonMode" class="inp sm">
                       <option value="fresh">Fresh sequential (1..N)</option>
@@ -1958,6 +2021,12 @@
                   <button type="button" class="btn accent-green sm" data-export-section="characteristics"
                     data-export-fmt="pdf" title="Download Characteristics &amp; 3D Values as PDF"><span
                       class="material-symbols-outlined" aria-hidden="true">picture_as_pdf</span> PDF</button>
+                  <button type="button" class="btn sm xl-sym-card-btn" id="inspSymbolsBtn"
+                    title="Insert GD&amp;T &amp; Diameter Symbols (Ø, ⏥, ⌖, ⊥, ∥, ±, ...) at cursor"
+                    aria-label="Insert GD&amp;T and Diameter Symbols">
+                    <span class="xl-sym-card-ico" aria-hidden="true">&#8982; &Oslash;</span>
+                    <span>Symbols</span>
+                  </button>
                 </div>
               </div>
 
@@ -1969,7 +2038,7 @@
                   <thead>
                     <tr>
                       <th>Serial / Balloon Number</th>
-                      <th>Name / Part Description</th>
+                      <th>Name</th>
                       <th>Category</th>
                       <th>Specification</th>
                       <th>Description</th>
@@ -1989,8 +2058,7 @@
 
               <div class="add-row" style="margin-top:10px;flex-wrap:wrap">
                 <input id="inspAddBalloon" type="text" style="max-width:96px" placeholder="Serial / Balloon #" />
-                <input id="inspAddPartDesc" type="text" style="min-width:140px;flex:1"
-                  placeholder="Name / Part Description" />
+                <input id="inspAddPartDesc" type="text" style="min-width:140px;flex:1" placeholder="Name" />
                 <select id="inspAddType" style="max-width:132px" title="Category">
                   <option value="linear">linear</option>
                   <option value="diameter">diameter</option>
@@ -2089,7 +2157,7 @@
                   <thead>
                     <tr>
                       <th>Sl #</th>
-                      <th>Parameter Description</th>
+                      <th>Name</th>
                       <th>Specification</th>
                       <th>Measurement System</th>
                       <th>Meas. Feasible</th>
@@ -2292,11 +2360,14 @@
           <span class="view-active-badge" id="activeViewBadge">DRAWTO3D VIEW</span>
           <div>
             <h3 id="activeViewHeading" style="margin:0">3D Model &mdash; DrawTo3D Engine</h3>
-            <span class="hint">100% powered by <b>DrawTo3D</b> directly from your uploaded drawing file (PDF / DXF / Scan) &mdash; completely independent of ballooning or tables.</span>
+            <span class="hint">100% powered by <b>DrawTo3D</b> directly from your uploaded drawing file (PDF / DXF /
+              Scan) &mdash; completely independent of ballooning or tables.</span>
           </div>
         </div>
         <div class="row" style="flex-wrap:wrap;gap:10px">
-          <button type="button" class="btn primary" id="d23OpenPartDialogBtn" title="Review/edit steps, bore, rims &amp; round/hex holes beside the drawing sheet">Enter / Edit Part by Hand&hellip;</button>
+          <button type="button" class="btn primary" id="d23OpenPartDialogBtn"
+            title="Review/edit steps, bore, rims &amp; round/hex holes beside the drawing sheet">Enter / Edit Part by
+            Hand&hellip;</button>
           <button class="btn" id="dlReportImgBtn"><span class="material-symbols-outlined"
               aria-hidden="true">image</span> Download Complete Report (PNG)</button>
           <button class="btn accent-green" id="printReportBtn"><span class="material-symbols-outlined"
@@ -2311,7 +2382,8 @@
           <div class="card viewer-card">
             <div class="viewer-bar" style="flex-wrap:wrap;gap:6px">
               <div class="seg view-seg" id="viewBtns">
-                <button data-v="iso" class="on" title="Three-quarter 3D view with CAD sketch dimensions">&#129482; 3D view</button>
+                <button data-v="iso" class="on" title="Three-quarter 3D view with CAD sketch dimensions">&#129482; 3D
+                  view</button>
                 <button data-v="side" title="Look straight at the dimensions">&#9645; Side view</button>
                 <button data-v="front" title="Show Front 3D View">&#11035; Front</button>
                 <button data-v="top" title="Show Top 3D View">&#11036; Top</button>
@@ -2373,7 +2445,7 @@
                 <thead>
                   <tr>
                     <th>#</th>
-                    <th>Parameter Description</th>
+                    <th>Name</th>
                     <th>Category</th>
                     <th>Measurement Value</th>
                     <th>Precise Measurement Value</th>
@@ -2391,9 +2463,11 @@
           <div class="card" id="drawto3dPanelCard">
             <div class="card-h" style="flex-wrap:wrap;gap:8px">
               <div>
-                <h3 style="margin:0"><span class="material-symbols-outlined h-ico" aria-hidden="true">deployed_code</span>
+                <h3 style="margin:0"><span class="material-symbols-outlined h-ico"
+                    aria-hidden="true">deployed_code</span>
                   DrawTo3D Conversion &amp; Verification</h3>
-                <span class="hint">Reads the uploaded drawing file directly (PDF / DXF / Scan) &mdash; legacy 3D logic is disconnected</span>
+                <span class="hint">Reads the uploaded drawing file directly (PDF / DXF / Scan) &mdash; legacy 3D logic
+                  is disconnected</span>
               </div>
               <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
                 <label class="hint" for="d23MaterialSel" style="margin:0">Material:</label>
@@ -2403,13 +2477,18 @@
               </div>
             </div>
 
-            <div id="d23ReasonsBox" class="hint" style="margin-top:8px;line-height:1.45">Upload a drawing or click &ldquo;Convert with DrawTo3D&rdquo;.</div>
+            <div id="d23ReasonsBox" class="hint" style="margin-top:8px;line-height:1.45">Upload a drawing or click
+              &ldquo;Convert with DrawTo3D&rdquo;.</div>
 
-            <div id="d23NotReadableAction" class="card" style="margin-top:10px;background:#fff7ed;border:1px solid #fdba74;padding:10px" hidden>
-              <div style="font-size:13px;color:#9a3412"><b>DrawTo3D measured this part on its views</b> (it needs your confirmation before building).</div>
+            <div id="d23NotReadableAction" class="card"
+              style="margin-top:10px;background:#fff7ed;border:1px solid #fdba74;padding:10px" hidden>
+              <div style="font-size:13px;color:#9a3412"><b>DrawTo3D measured this part on its views</b> (it needs your
+                confirmation before building).</div>
               <div class="row" style="gap:8px;margin-top:8px;flex-wrap:wrap">
-                <button type="button" class="btn sm primary" id="d23ReviewPartBtn">Review &amp; Build Part&hellip;</button>
-                <button type="button" class="btn sm" id="d23QuickBuildSuggestedBtn">Build Suggested Part Directly</button>
+                <button type="button" class="btn sm primary" id="d23ReviewPartBtn">Review &amp; Build
+                  Part&hellip;</button>
+                <button type="button" class="btn sm" id="d23QuickBuildSuggestedBtn">Build Suggested Part
+                  Directly</button>
               </div>
             </div>
 
@@ -2421,7 +2500,12 @@
               <div class="tbl-wrap" style="max-height:220px;overflow:auto">
                 <table class="tbl insp-tbl">
                   <thead>
-                    <tr><th>Dimension</th><th>Allowed Range</th><th>Build Value</th><th>Quick Choices</th></tr>
+                    <tr>
+                      <th>Dimension</th>
+                      <th>Allowed Range</th>
+                      <th>Build Value</th>
+                      <th>Quick Choices</th>
+                    </tr>
                   </thead>
                   <tbody id="d23OpenSizesTbody"></tbody>
                 </table>
@@ -2442,11 +2526,20 @@
 
             <div id="d23DimsUsedWrap" style="margin-top:10px" hidden>
               <div class="card-h" style="margin-bottom:4px">
-                <span class="hint"><b>Drawing Dimensions Used by DrawTo3D</b> (<span id="d23DimsUsedCount">0</span>)</span>
+                <span class="hint"><b>Drawing Dimensions Used by DrawTo3D</b> (<span
+                    id="d23DimsUsedCount">0</span>)</span>
               </div>
               <div class="tbl-wrap" style="max-height:220px;overflow:auto">
                 <table class="tbl insp-tbl">
-                  <thead><tr><th>Printed Text</th><th>Type</th><th>Built Value</th><th>Limits</th><th>Used For</th></tr></thead>
+                  <thead>
+                    <tr>
+                      <th>Printed Text</th>
+                      <th>Type</th>
+                      <th>Built Value</th>
+                      <th>Limits</th>
+                      <th>Used For</th>
+                    </tr>
+                  </thead>
                   <tbody id="d23DimsUsedTbody"></tbody>
                 </table>
               </div>
@@ -2468,10 +2561,17 @@
             </div>
 
             <details id="d23FacesDetails" style="margin-top:10px">
-              <summary class="hint" style="cursor:pointer"><b>Built Surfaces Linked to Drawing Dimensions</b> (<span id="d23FacesCount">0</span>)</summary>
+              <summary class="hint" style="cursor:pointer"><b>Built Surfaces Linked to Drawing Dimensions</b> (<span
+                  id="d23FacesCount">0</span>)</summary>
               <div id="d23FacesWrap" class="tbl-wrap" style="max-height:220px;overflow:auto;margin-top:6px" hidden>
                 <table class="tbl insp-tbl">
-                  <thead><tr><th>Surface</th><th>Measured Values</th><th>Drawing Dimension</th></tr></thead>
+                  <thead>
+                    <tr>
+                      <th>Surface</th>
+                      <th>Measured Values</th>
+                      <th>Drawing Dimension</th>
+                    </tr>
+                  </thead>
                   <tbody id="d23FacesTbody"></tbody>
                 </table>
               </div>
@@ -3246,7 +3346,7 @@
               <tr>
                 <th>Balloon #</th>
                 <th>Parameter</th>
-                <th>Parameter Description</th>
+                <th>Name</th>
                 <th>Specification</th>
                 <th>Class</th>
                 <th>Measurement System</th>
@@ -4861,7 +4961,8 @@
 
   <!-- DrawTo3D PartDialog Modal (exact replica of DrawTo3D/app/widgets/part_dialog.py) -->
   <div id="d23PartModal" class="ux-modal-backdrop" hidden style="z-index:1200">
-    <div class="ux-modal-card" style="width:min(1380px,96vw);max-height:92vh;display:flex;flex-direction:column;padding:14px;gap:10px">
+    <div class="ux-modal-card"
+      style="width:min(1380px,96vw);max-height:92vh;display:flex;flex-direction:column;padding:14px;gap:10px">
       <div class="card-h" style="margin:0;padding-bottom:8px;border-bottom:1px solid #e2e8f0">
         <div>
           <h3 style="margin:0">Enter the part by hand (DrawTo3D)</h3>
@@ -4869,40 +4970,98 @@
         </div>
         <button type="button" class="btn sm" id="d23PartModalClose">&times; Close</button>
       </div>
-      <div style="display:grid;grid-template-columns:minmax(280px,46%) minmax(340px,54%);gap:14px;overflow:hidden;flex:1;min-height:420px">
+      <div
+        style="display:grid;grid-template-columns:minmax(280px,46%) minmax(340px,54%);gap:14px;overflow:hidden;flex:1;min-height:420px">
         <!-- Left: Sheet picture -->
-        <div style="border:1px solid #cbd5e1;border-radius:8px;background:#fff;overflow:auto;display:flex;align-items:center;justify-content:center;padding:6px">
+        <div
+          style="border:1px solid #cbd5e1;border-radius:8px;background:#fff;overflow:auto;display:flex;align-items:center;justify-content:center;padding:6px">
           <img id="d23ModalSheetImg" alt="Drawing sheet" style="max-width:100%;max-height:100%;object-fit:contain" />
         </div>
         <!-- Right: Form + live 2D section/end preview -->
         <div style="overflow:auto;display:flex;flex-direction:column;gap:10px;padding-right:4px">
-          <div id="d23ModalNumbers" class="hint" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;user-select:text" hidden></div>
+          <div id="d23ModalNumbers" class="hint"
+            style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:6px 8px;user-select:text"
+            hidden></div>
 
           <fieldset style="border:1px solid #cbd5e1;border-radius:8px;padding:8px">
             <legend class="hint" style="padding:0 6px"><b>Outside, from the left end</b></legend>
-            <div class="tbl-wrap"><table class="tbl insp-tbl" id="d23OutTbl"><thead><tr><th>Outside &Oslash; (mm)</th><th>Length (mm)</th><th>From the sheet</th><th></th></tr></thead><tbody></tbody></table></div>
+            <div class="tbl-wrap">
+              <table class="tbl insp-tbl" id="d23OutTbl">
+                <thead>
+                  <tr>
+                    <th>Outside &Oslash; (mm)</th>
+                    <th>Length (mm)</th>
+                    <th>From the sheet</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
             <button type="button" class="btn sm" id="d23AddOutRow" style="margin-top:4px">+ Add outside step</button>
           </fieldset>
 
           <fieldset style="border:1px solid #cbd5e1;border-radius:8px;padding:8px">
             <legend class="hint" style="padding:0 6px"><b>Inside (bore), from the left end</b> (0 = solid)</legend>
-            <div class="tbl-wrap"><table class="tbl insp-tbl" id="d23InTbl"><thead><tr><th>Inside &Oslash; (mm)</th><th>Length (mm)</th><th>From the sheet</th><th></th></tr></thead><tbody></tbody></table></div>
+            <div class="tbl-wrap">
+              <table class="tbl insp-tbl" id="d23InTbl">
+                <thead>
+                  <tr>
+                    <th>Inside &Oslash; (mm)</th>
+                    <th>Length (mm)</th>
+                    <th>From the sheet</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
             <button type="button" class="btn sm" id="d23AddInRow" style="margin-top:4px">+ Add inside step</button>
           </fieldset>
 
           <fieldset style="border:1px solid #cbd5e1;border-radius:8px;padding:8px">
-            <legend class="hint" style="padding:0 6px"><b>Holes beside the axis</b> (X up, Y left; depth 0 = through)</legend>
-            <div class="tbl-wrap"><table class="tbl insp-tbl" id="d23HoleTbl"><thead><tr><th>Shape</th><th>Size</th><th>X</th><th>Y</th><th>Depth</th><th>From</th><th>From the sheet</th><th></th></tr></thead><tbody></tbody></table></div>
-            <button type="button" class="btn sm" id="d23AddHoleRow" style="margin-top:4px">+ Add hole / hex pocket</button>
+            <legend class="hint" style="padding:0 6px"><b>Holes beside the axis</b> (X up, Y left; depth 0 = through)
+            </legend>
+            <div class="tbl-wrap">
+              <table class="tbl insp-tbl" id="d23HoleTbl">
+                <thead>
+                  <tr>
+                    <th>Shape</th>
+                    <th>Size</th>
+                    <th>X</th>
+                    <th>Y</th>
+                    <th>Depth</th>
+                    <th>From</th>
+                    <th>From the sheet</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <button type="button" class="btn sm" id="d23AddHoleRow" style="margin-top:4px">+ Add hole / hex
+              pocket</button>
           </fieldset>
 
           <div class="row" style="gap:12px;flex-wrap:wrap;align-items:end">
-            <label class="hint">Bore axis offset (mm)<br /><input type="number" step="any" id="d23ModalOffset" class="inp sm" value="0" style="width:95px" /></label>
-            <label class="hint">Left rim<br /><select id="d23ModalRimLKind" class="inp sm"><option value="">Sharp</option><option value="round">Rounded R</option><option value="chamfer">Bevelled C</option></select> <input type="number" step="any" id="d23ModalRimLSize" class="inp sm" value="0" style="width:70px" /></label>
-            <label class="hint">Right rim<br /><select id="d23ModalRimRKind" class="inp sm"><option value="">Sharp</option><option value="round">Rounded R</option><option value="chamfer">Bevelled C</option></select> <input type="number" step="any" id="d23ModalRimRSize" class="inp sm" value="0" style="width:70px" /></label>
+            <label class="hint">Bore axis offset (mm)<br /><input type="number" step="any" id="d23ModalOffset"
+                class="inp sm" value="0" style="width:95px" /></label>
+            <label class="hint">Left rim<br /><select id="d23ModalRimLKind" class="inp sm">
+                <option value="">Sharp</option>
+                <option value="round">Rounded R</option>
+                <option value="chamfer">Bevelled C</option>
+              </select> <input type="number" step="any" id="d23ModalRimLSize" class="inp sm" value="0"
+                style="width:70px" /></label>
+            <label class="hint">Right rim<br /><select id="d23ModalRimRKind" class="inp sm">
+                <option value="">Sharp</option>
+                <option value="round">Rounded R</option>
+                <option value="chamfer">Bevelled C</option>
+              </select> <input type="number" step="any" id="d23ModalRimRSize" class="inp sm" value="0"
+                style="width:70px" /></label>
           </div>
 
-          <canvas id="d23PartPreviewCanvas" width="640" height="170" style="width:100%;height:170px;border:1px solid #cbd5e1;border-radius:8px;background:#fff"></canvas>
+          <canvas id="d23PartPreviewCanvas" width="640" height="170"
+            style="width:100%;height:170px;border:1px solid #cbd5e1;border-radius:8px;background:#fff"></canvas>
           <div id="d23ModalStatus" class="hint" style="font-weight:600"></div>
         </div>
       </div>
@@ -4915,7 +5074,7 @@
   </div>
 
   <script src="/static/drawto3d-ui.js?v=3.1.0"></script>
-  <script type="module" src="/static/app.js?v=3.8.0"></script>
+  <script type="module" src="/static/app.js?v=3.9.12"></script>
 </body>
 
 </html>

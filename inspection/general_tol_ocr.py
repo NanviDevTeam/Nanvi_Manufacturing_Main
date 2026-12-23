@@ -46,27 +46,34 @@ def parse_tolerance_block_tokens(ocr_tokens: Sequence[dict[str, Any]]) -> dict[s
     for i, t in enumerate(norm_toks):
         txt_u = t["text"].upper()
         bb = t["bbox"]
-        # Header patterns (either merged '0 PLACE' or adjacent '0' + 'PLACE')
-        m_p = re.fullmatch(r"([0-3])\s*PLACES?", txt_u)
+        # Header patterns (either merged '0 PLACE' / '4 PLACE' / 'DEC' / '.XX' or adjacent '0' + 'PLACE')
+        m_p = re.fullmatch(r"([0-4])\s*(?:PLACES?|DEC(?:IMAL)?S?)", txt_u)
         if m_p:
             headers.append((m_p.group(1), bb))
             continue
-        if txt_u in ("0", "1", "2", "3") and i + 1 < len(norm_toks) and norm_toks[i + 1]["text"].upper().startswith("PLACE"):
+        m_x = re.fullmatch(r"(\.X+|X(?:\.X+)?)", txt_u)
+        if m_x:
+            fmt_x = m_x.group(1)
+            dec_x = len(fmt_x.split(".", 1)[1]) if "." in fmt_x else 0
+            if 0 <= dec_x <= 4:
+                headers.append((str(dec_x), bb))
+                continue
+        if txt_u in ("0", "1", "2", "3", "4") and i + 1 < len(norm_toks) and norm_toks[i + 1]["text"].upper().startswith(("PLACE", "DEC")):
             nbb = norm_toks[i + 1]["bbox"]
             if abs(nbb[1] - bb[1]) <= max(12.0, bb[3] * 0.7):
                 headers.append((txt_u, [bb[0], bb[1], (nbb[0] + nbb[2]) - bb[0], max(bb[3], nbb[3])]))
                 continue
-        if txt_u.startswith("ANGLE"):
+        if txt_u.startswith(("ANGLE", "ANGULAR", "WINKEL")):
             headers.append(("ANGLE", bb))
             continue
 
-        # Value patterns ('±1', '± 0.25', '±2°', or lone '0.5' right after '±')
-        m_v = re.fullmatch(r"±\s*(\d+(?:\.\d+)?)\s*°?", txt_u)
+        # Value patterns ('±1', '± 0.25', '±.005', '±2°', or lone '0.5'/'.005' right after '±')
+        m_v = re.fullmatch(r"±\s*(\d+(?:\.\d+)?|\.\d+)\s*°?", txt_u)
         if m_v:
             values.append((float(m_v.group(1)), bb))
         elif txt_u == "±" and i + 1 < len(norm_toks):
             nxt = norm_toks[i + 1]
-            m_nv = re.fullmatch(r"(\d+(?:\.\d+)?)\s*°?", nxt["text"].upper())
+            m_nv = re.fullmatch(r"(\d+(?:\.\d+)?|\.\d+)\s*°?", nxt["text"].upper())
             if m_nv and abs(nxt["bbox"][1] - bb[1]) <= max(14.0, bb[3] * 0.8):
                 values.append((float(m_nv.group(1)), nxt["bbox"]))
 

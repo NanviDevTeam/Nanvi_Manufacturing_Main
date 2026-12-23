@@ -12,6 +12,14 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, Sequence
 
+from inspection.drawing_patterns import (
+    EXTENDED_GDT_MODIFIER_MAP,
+    EXTENDED_GDT_SPECS,
+    GENERAL_TOL_STANDARD_PATTERNS,
+    parse_extended_engineering_pattern,
+    parse_unknown_structure,
+)
+
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
@@ -53,22 +61,7 @@ ISO_2768_ANGULAR_DEFAULT: dict[str, float] = {
 }
 
 # GD&T symbol definitions: (canonical_symbol, characteristic_name, requires_datum, match_patterns)
-_GDT_SPECS: list[tuple[str, str, bool | str, list[str]]] = [
-    ("⊕", "position", True, [r"⌖", r"⊕", r"\(\+\)", r"\bPOSITION\b", r"\bPOS\b"]),
-    ("⌰", "total_runout", True, [r"⌰", r"↗↗", r"↗\s*↗", r"\bTOTAL\s+RUNOUT\b"]),
-    ("↗", "circular_runout", True, [r"↗", r"\bCIRCULAR\s+RUNOUT\b", r"\bRUNOUT\b"]),
-    ("//", "parallelism", True, [r"//", r"∥", r"‖", r"⫽", r"\bPARALLELISM\b", r"\bPARALLEL\b"]),
-    ("⊥", "perpendicularity", True, [r"⊥", r"⟂", r"_\|_", r"\bPERPENDICULARITY\b", r"\bPERPENDICULAR\b", r"\bPERP\b"]),
-    ("▱", "flatness", False, [r"▱", r"⏥", r"□", r"◻", r"▫", r"\[_\]", r"\bFLATNESS\b", r"\bFLAT\b"]),
-    ("—", "straightness", False, [r"⏤", r"⎯", r"\u2014", r"\bSTRAIGHTNESS\b"]),
-    ("⌭", "cylindricity", False, [r"⌭", r"/O/", r"\bCYLINDRICITY\b"]),
-    ("○", "circularity", False, [r"○", r"◯", r"\bCIRCULARITY\b", r"\bROUNDNESS\b"]),
-    ("∠", "angularity", True, [r"∠", r"\bANGULARITY\b"]),
-    ("◎", "concentricity", True, [r"◎", r"\(\(O\)\)", r"\bCONCENTRICITY\b", r"\bCOAXIALITY\b", r"\bCOAXIAL\b"]),
-    ("⌯", "symmetry", True, [r"⌯", r"=\|=", r"\bSYMMETRY\b"]),
-    ("⌒", "profile_of_line", "Optional", [r"⌒", r"⌢", r"\bPROFILE\s+OF\s+(?:A\s+)?LINE\b"]),
-    ("⌓", "profile_of_surface", "Optional", [r"⌓", r"⌣", r"\bPROFILE\s+OF\s+(?:A\s+)?SURFACE\b"]),
-]
+_GDT_SPECS: list[tuple[str, str, bool | str, list[str]]] = list(EXTENDED_GDT_SPECS)
 
 
 # ---------------------------------------------------------------------------
@@ -152,6 +145,8 @@ class GeneralToleranceLookup:
     iso_class: str | None = None
     place_tolerances: dict[int, float] = field(default_factory=dict)
     angular_tolerance: float | None = None
+    range_tolerances: list[tuple[float, float, float]] = field(default_factory=list)
+    default_tolerance: float | None = None
     raw_text: str = ""
 
     def get_general_tolerance(
@@ -198,6 +193,15 @@ class GeneralToleranceLookup:
                 elif lo < val <= hi:
                     return row.get(cls)
             return None
+
+        if self.range_tolerances:
+            val = abs(float(nominal))
+            for idx, (lo, hi, tol_v) in enumerate(self.range_tolerances):
+                if (idx == 0 and lo <= val <= hi) or (lo < val <= hi):
+                    return tol_v
+
+        if self.default_tolerance is not None:
+            return self.default_tolerance
 
         return None
 
@@ -292,13 +296,44 @@ def _normalize_ocr_text(raw: str) -> tuple[str, list[str], float]:
         penalty += 0.05
         s = s_comma
 
-    # Spaces inside decimal numbers (e.g. "17 . 5" -> "17.5", ". 250" -> ".250")
+    # Spaces inside decimal numbers (e.g. "17 . 5" -> "17.5", ". 250" -> ".250", "R. 125" -> "R.125")
     s_sp_dec = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", s)
-    s_sp_dec = re.sub(r"(^|[\s±+\-/(Øø⌀∅nN])\.\s+(?=\d)", r"\1.", s_sp_dec)
+    s_sp_dec = re.sub(r"(^|[\s±+\-/(Øø⌀∅nNRCrceL])\.\s+(?=\d)", r"\1.", s_sp_dec)
     if s_sp_dec != s:
         notes.append("split decimal spaces removed")
         penalty += 0.10
         s = s_sp_dec
+
+    # Strip NIST-style CAD element IDs (e.g. "D14 (SR.500)" -> "SR.500", "D12-1 -L/ 0.40 ±.01 T.31 ±.02 D12-2" -> "L0.40 ±.01 ↧.31 ±.02")
+    s_nid = re.sub(r"^\s*D\d{1,3}(?:-\d{1,2})?\s+(?=\(?\s*(?:S[RØ]|Ø|R|CR|L|⌴|⌵|[-–]?L/))", "", s)
+    s_nid = re.sub(r"\s+D\d{1,3}(?:-\d{1,2})?\s*$", "", s_nid)
+    s_nid = re.sub(r"^[-–]?\s*L/\s*(?=\d|\.\d)", "L", s_nid)
+    if re.match(r"^L\s*\d", s_nid):
+        s_nid = re.sub(r"(?<=[\d\s])[Tt]\s*(?=\.\d|\d+\.\d+)", " ↧ ", s_nid)
+    if s_nid != s:
+        notes.append("element-ID prefix stripped")
+        s = s_nid
+
+    # Normalize OCR spherical diameter 'S0' ('Ø' misread as '0', e.g. "2XS01.250±.008" -> "2X SØ1.250±.008", "S047" -> "SØ47")
+    s_s0 = re.sub(r"(?:(?<=^)|(?<=[\s(]))S0(?=\d)", "SØ", s)
+    s_s0 = re.sub(r"(\d+\s*[xX×])\s*S0(?=\d)", r"\1 SØ", s_s0)
+    if s_s0 != s:
+        notes.append("SØ normalized from OCR 'S0'")
+        penalty += 0.08
+        s = s_s0
+
+    # Normalize CAD backtick depth glyph (e.g. "M6 ` 12" -> "M6 ↧ 12")
+    s_bt = re.sub(r"(?<=[A-Za-z0-9Ø])\s*`\s*(?=\d|\.\d)", " ↧ ", s)
+    if s_bt != s:
+        notes.append("depth glyph normalized from backtick")
+        s = s_bt
+
+    # Strip leading arrow-line em-dash / en-dash / hyphen before positive numbers (e.g. "—27" -> "27", "-51" -> "51")
+    # Never strip negative decimals like "-0.2", "-.005", or ISO 13715 edge-break ranges "-0.2/-0.5".
+    s_ld = re.sub(r"^[—–-]\s*(?=[1-9]\d*(?:\.\d+)?(?:\s|$|±))", "", s)
+    if s_ld != s:
+        notes.append("leading arrow dash stripped")
+        s = s_ld
 
     # Collapse OCR-split spaces between integer digits of a single number
     # (e.g. "6 8.1" -> "68.1", "6 4±0.1" -> "64±0.1", "3 4.4" -> "34.4", "1 2 0" -> "120")
@@ -368,6 +403,18 @@ def _normalize_ocr_text(raw: str) -> tuple[str, list[str], float]:
         notes.append("Ø normalized from OCR 'n'")
         penalty += 0.15
         s = s_n
+
+    # Strip stray leading '=' (e.g. '= 152 -0.08/-0.1' -> '152 -0.08/-0.1')
+    s = re.sub(r"^=\s*(?=[Øø⌀R]?\s*\d|\.\d)", "", s)
+    # Strip NIST-style CAD element IDs BEFORE 'D'->'Ø' OCR normalization (e.g. "D14 (SR.500)", "D12-1 -L/ 0.40 ±.01 T.31 ±.02 D12-2")
+    s_nid = re.sub(r"^\s*D\d{1,3}(?:-\d{1,2})?\s+(?=\(?\s*(?:S[RØ]|Ø|R|CR|L|⌴|⌵|[-–]?L/))", "", s)
+    s_nid = re.sub(r"\s+D\d{1,3}(?:-\d{1,2})?\s*$", "", s_nid)
+    s_nid = re.sub(r"^[-–]?\s*L/\s*(?=\d|\.\d)", "L", s_nid)
+    if re.match(r"^L\s*\d", s_nid):
+        s_nid = re.sub(r"(?<=[\d\s])[Tt]\s*(?=\.\d|\d+\.\d+)", " ↧ ", s_nid)
+    if s_nid != s:
+        notes.append("element-ID prefix stripped")
+        s = s_nid
 
     # Normalize OCR leading 'Q' or 'D' (before tol, decimal, 2+ digits with non-zero lead, OR after quantity like '4X D8') as 'Ø'
     # Never convert revision codes with leading zero like 'D01'..'D09' into 'Ø01'..'Ø09'.
@@ -499,34 +546,76 @@ def parse_general_tolerance(text: str) -> GeneralToleranceLookup:
         if 0.0 < cand_ang <= 10.0:
             angular_tol = cand_ang
 
-    # 4. ISO 2768 class detection
+    # 4. General tolerance standard detection (ISO 2768 / ISO 22081 / DIN 7168 / JIS B 0405 / GB/T 1804 / GOST / IS / NF / BS / ASME)
     m_iso = re.search(r"\bISO\s*2768\s*[-–—:/\s]*([FMCV])([HKLT])?\b", norm_u)
     if m_iso:
         iso_class = m_iso.group(1).lower()
         suffix = m_iso.group(2) or ""
         standards.append(f"ISO 2768-{iso_class}{suffix}")
     else:
-        if re.search(r"TOLERANZKLASSE\s*FEIN|\bKLASSE\s*FEIN\b|\bISO\s*2768.*FEIN\b", norm_u):
-            iso_class = "f"
-            standards.append("ISO 2768-f")
-        elif re.search(r"TOLERANZKLASSE\s*MITTEL|\bKLASSE\s*MITTEL\b", norm_u):
-            iso_class = "m"
-            standards.append("ISO 2768-m")
-        elif re.search(r"TOLERANZKLASSE\s*SEHR\s*GROB", norm_u):
-            iso_class = "v"
-            standards.append("ISO 2768-v")
-        elif re.search(r"TOLERANZKLASSE\s*GROB|\bKLASSE\s*GROB\b", norm_u):
-            iso_class = "c"
-            standards.append("ISO 2768-c")
+        matched_std = False
+        for std_rx, std_fmt, cls_grp in GENERAL_TOL_STANDARD_PATTERNS:
+            m_std = std_rx.search(norm_u)
+            if not m_std:
+                continue
+            g1 = (m_std.group(1) if m_std.lastindex and m_std.lastindex >= 1 and m_std.group(1) else "")
+            g2 = (m_std.group(2) if m_std.lastindex and m_std.lastindex >= 2 and m_std.group(2) else "")
+            standards.append(std_fmt.format(g1=g1.lower(), g2=g2.upper()).strip("-"))
+            if cls_grp and g1 and g1.lower() in ("f", "m", "c", "v"):
+                iso_class = g1.lower()
+            matched_std = True
+            break
+        if not matched_std:
+            if re.search(r"TOLERANZKLASSE\s*FEIN|\bKLASSE\s*FEIN\b|\bISO\s*2768.*FEIN\b", norm_u):
+                iso_class = "f"
+                standards.append("ISO 2768-f")
+            elif re.search(r"TOLERANZKLASSE\s*MITTEL|\bKLASSE\s*MITTEL\b", norm_u):
+                iso_class = "m"
+                standards.append("ISO 2768-m")
+            elif re.search(r"TOLERANZKLASSE\s*SEHR\s*GROB", norm_u):
+                iso_class = "v"
+                standards.append("ISO 2768-v")
+            elif re.search(r"TOLERANZKLASSE\s*GROB|\bKLASSE\s*GROB\b", norm_u):
+                iso_class = "c"
+                standards.append("ISO 2768-c")
 
     if iso_class and angular_tol is None:
         angular_tol = ISO_2768_ANGULAR_DEFAULT.get(iso_class)
+
+    # 5. Range-based general tolerance table rows (e.g. "0-6 ±0.1", "6-30 ±0.2", "4000-8000 ±3.0")
+    range_tols: list[tuple[float, float, float]] = []
+    for m_rg in re.finditer(
+        r"(?:^|[\s;|,])>?\s*(\d+(?:\.\d+)?)\s*(?:[-–—~]|TO)\s*(\d+(?:\.\d+)?)\s*[:=]?\s*±\s*(\d+(?:\.\d+)?|\.\d+)",
+        norm_u,
+    ):
+        lo_r, hi_r, tv_r = _to_float(m_rg.group(1)), _to_float(m_rg.group(2)), _to_float(m_rg.group(3))
+        if hi_r > lo_r and 0.0 < tv_r <= 25.0:
+            range_tols.append((lo_r, hi_r, tv_r))
+    if len(range_tols) >= 2:
+        range_tols.sort(key=lambda r: (r[0], r[1]))
+        standards.append("Range Table General Tolerance")
+    else:
+        range_tols = []
+
+    # 6. Flat "±0.1 UNLESS STATED" / "±0.1 UNLESS OTHERWISE STATED" general tolerance
+    default_tol: float | None = None
+    m_flat = re.search(
+        r"±\s*(\d+(?:\.\d+)?|\.\d+)\s*UNLESS\s+(?:OTHERWISE\s+)?STATED",
+        norm_u,
+    )
+    if m_flat:
+        cand_dt = _to_float(m_flat.group(1))
+        if 0.0 < cand_dt <= 10.0:
+            default_tol = cand_dt
+            standards.append(f"Flat General Tolerance (±{cand_dt:g})")
 
     return GeneralToleranceLookup(
         standard=" / ".join(standards) if standards else "Unspecified",
         iso_class=iso_class,
         place_tolerances=place_tolerances,
         angular_tolerance=angular_tol,
+        range_tolerances=range_tols,
+        default_tolerance=default_tol,
         raw_text=raw,
     )
 
@@ -837,12 +926,35 @@ def _parse_gdt_modifiers_and_datums(after_tol: str, raw: str, has_dia: bool) -> 
             if stripped and re.fullmatch(r"[A-HJ-NP-Z](?:-[A-HJ-NP-Z])?", stripped) and stripped not in ("M", "L", "S", "P"):
                 datums.append(stripped)
             continue
+        if "Ⓢ" in tok or re.fullmatch(r"\(?S\)?", tok, re.IGNORECASE):
+            if "RFS" not in modifiers:
+                modifiers.append("RFS")
+            if material_cond is None:
+                material_cond = "RFS"
+            stripped = re.sub(r"Ⓢ|\(S\)", "", tok, flags=re.IGNORECASE).strip()
+            if stripped and re.fullmatch(r"[A-HJ-NP-Z](?:-[A-HJ-NP-Z])?", stripped) and stripped not in ("M", "L", "S", "P"):
+                datums.append(stripped)
+            continue
+        if "Ⓕ" in tok or re.fullmatch(r"\(?F\)?", tok, re.IGNORECASE):
+            if "F" not in modifiers:
+                modifiers.append("F")
+            stripped = re.sub(r"Ⓕ|\(F\)", "", tok, flags=re.IGNORECASE).strip()
+            if stripped and re.fullmatch(r"[A-HJ-NP-Z](?:-[A-HJ-NP-Z])?", stripped) and stripped not in ("M", "L", "S", "P"):
+                datums.append(stripped)
+            continue
         if "Ⓟ" in tok or re.fullmatch(r"\(?P\)?", tok, re.IGNORECASE):
             if "P" not in modifiers:
                 modifiers.append("P")
             stripped = re.sub(r"Ⓟ|\(P\)", "", tok, flags=re.IGNORECASE).strip()
             if stripped and re.fullmatch(r"[A-HJ-NP-Z](?:-[A-HJ-NP-Z])?", stripped) and stripped not in ("M", "L", "S", "P"):
                 datums.append(stripped)
+            continue
+        # Extended ISO 1101 / ASME Y14.5-2018 modifiers (CZ, UZ, OZ, SZ, CF, ACS, ST, STAT, LD, MD, PD, SD, UF, Ⓣ, Ⓔ, Ⓤ, Ⓘ)
+        tok_clean_mod = tok.strip("()<>⟨⟩").upper()
+        if tok_clean_mod in EXTENDED_GDT_MODIFIER_MAP and tok_clean_mod not in ("M", "L", "S", "F", "P"):
+            mod_lbl = EXTENDED_GDT_MODIFIER_MAP[tok_clean_mod]
+            if mod_lbl not in modifiers:
+                modifiers.append(mod_lbl)
             continue
         if "Ⓢ" in tok or re.fullmatch(r"\(?S\)?", tok, re.IGNORECASE):
             if "RFS" not in modifiers:
@@ -919,13 +1031,15 @@ def _parse_unrecognized_symbol_gdt(
         if m_glued_div.group(1) == "10":
             has_dia = True
     modifiers, material_cond, datums, extra_tokens = _parse_gdt_modifiers_and_datums(after_tol, raw, has_dia)
-    if not datums or len(datums) > 3 or extra_tokens:
+    is_bare_mod_tol = (not datums and material_cond is not None and not extra_tokens and tol_val < 5.0 and "." in val_s)
+    if (not datums and not is_bare_mod_tol) or len(datums) > 3 or extra_tokens:
         return None
 
     # Require structural GD&T evidence so bare integers ("10 A") or OCR-glued single letters ("5.1B" from "5.18")
     # are never misclassified as unrecognized GD&T frames (while preserving multi-datum bracketed OCR like "0. 3A[8]")
     if (
-        not after_tol[:1].isspace()
+        not is_bare_mod_tol
+        and not after_tol[:1].isspace()
         and "|" not in raw
         and "[" not in raw
         and not re.match(r"^[ⓂⓁⓅⓈ(]", after_tol)
@@ -977,6 +1091,40 @@ def _parse_unrecognized_symbol_gdt(
     return frame.to_dict()
 
 
+def normalize_gdt_frame_text(text: str) -> str:
+    """Normalize PDF-font and OCR variants of GD&T zone (``Ø``) and circled modifiers (``Ⓜ``, ``Ⓛ``, ``Ⓢ``, ``Ⓟ``, ``Ⓕ``).
+
+    Examples:
+    - ``"⌖ Q0.25@A@"`` -> ``"⌖ Ø0.25Ⓜ AⓂ"``
+    - ``"⌖ α0.13@ AM B"`` -> ``"⌖ Ø0.13Ⓜ AⓂ B"``
+    - ``"⌖ 00.13@ AM B"`` -> ``"⌖ Ø0.13Ⓜ AⓂ B"``
+    - ``"⌖ Ø0.25(M) A(M)"`` -> ``"⌖ Ø0.25Ⓜ AⓂ"``
+    """
+    s = (text or "").strip()
+    if not s:
+        return s
+    # Circled modifiers encoded as '@', '@1', '©', '(M)/(L)/(S)/(P)/(F)' AFTER a tolerance digit or datum letter
+    s = re.sub(r"(?<=\d)\s*(?:@1|@|©|\(M\))", "Ⓜ", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?<=[A-HJ-NP-Z])\s*(?:@1|@|©|\(M\))", "Ⓜ", s)
+    s = re.sub(r"(?<=\d)\s*\(L\)", "Ⓛ", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?<=[A-HJ-NP-Z])\s*\(L\)", "Ⓛ", s)
+    s = re.sub(r"(?<=\d)\s*\(S\)", "Ⓢ", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?<=[A-HJ-NP-Z])\s*\(S\)", "Ⓢ", s)
+    s = re.sub(r"(?<=\d)\s*\(P\)", "Ⓟ", s, flags=re.IGNORECASE)
+    s = re.sub(r"(?<=\d)\s*\(F\)", "Ⓕ", s, flags=re.IGNORECASE)
+    # Separate glued datum letter right after a circled modifier or tolerance value (e.g. '0.25ⓂAⓂ' -> '0.25Ⓜ AⓂ')
+    s = re.sub(r"([ⓂⓁⓈⓅⒻ])(?=[A-HJ-NP-Z])", r"\1 ", s)
+    # Glued datum + MMC modifier ('AM' -> 'AⓂ', 'Am' -> 'AⓂ', 'BM' -> 'BⓂ')
+    s = re.sub(r"\b([A-HJ-NP-Z])[mM]\b", lambda m: f"{m.group(1)}Ⓜ" if m.group(1) not in ("M", "L", "S", "P", "F") else m.group(0), s)
+    # Leading diameter zone misreads before decimal tolerance ('Q0.25', 'α0.13', '00.13', '@0.25') -> 'Ø0.25'
+    s = re.sub(r"[⌀ø∅Φφβ]", "Ø", s)
+    s = re.sub(r"(^|[\s|⌖⊕⊥/▱↗◎⊙≡⌓⌒])[DQαa@]\s*(?=0?[.,]\d)", r"\1Ø", s)
+    s = re.sub(r"(^|[\s|⌖⊕⊥/▱↗◎⊙≡⌓⌒])0(?=0[.,]\d)", r"\1Ø", s)
+    s = re.sub(r"Ø\s+(?=0?[.,]\d)", "Ø", s)
+    s = re.sub(r"\s{2,}", " ", s).strip()
+    return s
+
+
 def parse_gdt_frame(text: str, default_unit: str = "mm") -> dict[str, Any] | None:
     """Parse a GD&T feature control frame into a structured dictionary.
 
@@ -1006,7 +1154,7 @@ def parse_gdt_frame(text: str, default_unit: str = "mm") -> dict[str, Any] | Non
     work = re.sub(r"\b(0\.[0-9]+)\s+([0-9]+)\b", r"\1\2", work)
     work = re.sub(r"(^|[\s\[(|]),(?=\d)", r"\1.", work)
     work = re.sub(r"(^|[\s\[(|])\.\s+(?=\d)", r"\1.", work)
-    work = re.sub(r"[⌀ø∅Φφ@β]", "Ø", work)
+    work = normalize_gdt_frame_text(work)
     work = re.sub(r"Ø[pPdDoO]\s*(?=0?\.\d)", "Ø", work)
     # Leading 'n'/'D'/'Q'/'0' before decimal tolerance float inside GD&T frame
     # (e.g. D0.25 -> Ø0.25, Qo.1 -> Ø0.1, Q05 -> 0.05, '⌖ 0 0.1 M B M' -> '⌖ Ø0.1 M B M')
@@ -1065,6 +1213,16 @@ def parse_gdt_frame(text: str, default_unit: str = "mm") -> dict[str, Any] | Non
             has_dia = True
     # Reject bogus zero-value GD&T frames (e.g. OCR "// 00" or "— | 0")
     if tol_val <= 0.0:
+        return None
+    # Guard against Unicode arc-length callouts (e.g. "⌒25.4 ±0.3"), taper ratios ("∠ 1:20"),
+    # and square section dimensions (e.g. "□20 ±0.1", "□25") matched as GD&T frames
+    if matched_char == "profile_of_line" and ("±" in raw or "+/-" in raw or "+-" in raw or tol_val >= 5.0):
+        return None
+    if matched_char == "angularity" and re.search(r"\d\s*[:/]\s*\d", work_clean):
+        return None
+    if matched_char == "flatness" and re.match(r"^\s*[□◻▫]\s*\d", work_clean) and (
+        "±" in raw or "+/-" in raw or "+-" in raw or re.search(r"\b(?:MAX|MIN|TYP|REF|SQ)\b", raw, re.I) or tol_val >= 5.0
+    ):
         return None
     # Reject OCR-hallucinated straightness frames on non-FCF text with huge integer values (e.g. "(71 — |4", "— |4")
     if matched_char == "straightness" and tol_val >= 2.0 and not has_dia:
@@ -1379,14 +1537,21 @@ def parse_dimension(
         return None
 
     # Reject standalone quantity/location modifiers ("@6 PLACES"), CAD volume/area stamps ("2330568.185 mm^3"),
-    # multilingual sheet counters ("1 de 1", "2 / 3", "1 sur 2"), and ISO 2553 weld process strings ("3x40(40) 111")
+    # multilingual sheet counters ("1 de 1", "2 / 3", "1 sur 2"), and unprefixed ISO 2553 weld process strings ("3x40(40) 111")
     if re.fullmatch(r"@\s*\d{1,3}\s*(?:PLACES?|PLS\.?)", raw, re.IGNORECASE):
         return None
     if re.search(r"\b(?:mm|cm|m|in)\s*\^\s*[23]\b", raw, re.IGNORECASE):
         return None
     if re.fullmatch(r"\d{1,2}\s*(?:de|sur|von|of|van)\s*\d{1,2}", raw, re.IGNORECASE):
         return None
-    if re.search(r"[:：]\s*[（(]\s*\d+\s*[)）]|\b\d+\s*[xX×]\s*\d+\s*[（(]\s*\d+\s*[)）]", raw):
+    if (
+        not re.match(r"^(?:[azAZ]\s*\d|FILLET\b|WELD\b)", raw)
+        and re.search(r"[:：]\s*[（(]\s*\d+\s*[)）]|\b\d+\s*[xX×]\s*\d+\s*[（(]\s*\d+\s*[)）]", raw)
+    ):
+        return None
+
+    # Reject bare GD&T tolerance+modifier cell (e.g. "0.025M", ".015M") from plain dimensions
+    if re.fullmatch(r"\s*(?:0?\.\d+)\s*[MLSP]\s*", raw):
         return None
 
     # Do not accidentally parse a GD&T frame as a plain dimension
@@ -1397,14 +1562,18 @@ def parse_dimension(
     if not norm:
         return None
 
-    # Reject dates (e.g. "04/02/12", "08.09.10", "2019.07.01"), timestamps/timezone offsets (e.g. "10:55:49 +03'00"),
-    # revision bubble codes (e.g. "D01", "C01", "D01 B11", "C5 B2", "Ø01"), part codes (e.g. "18327A6029 E"),
-    # and bare integer percentages (e.g. "450%") before numeric rules
+    # Reject dates, timestamps, revision codes, part codes, bare percentages,
+    # flat "±0.1 UNLESS STATED" notes, standalone "4 No.s", mass/weight ("265 g", "1.781 kg"), and bare scale ratios ("1.5:1")
+    is_taper_ratio = bool(re.match(r"^(?:TAPER|SLOPE|CONE|∠|◺)\s*\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?", norm, re.I))
     if (
         re.fullmatch(r"(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{2,4}", norm)
         or re.fullmatch(r"(?:0?[1-9]|1[0-2])([./-])(?:0?[1-9]|[12]\d|3[01])\1\d{2,4}", norm)
         or re.fullmatch(r"(?:19|20)\d{2}([./-])(?:0?[1-9]|1[0-2])\1(?:0?[1-9]|[12]\d|3[01])", norm)
-        or re.search(r"\b\d{1,2}:\d{2}(?::\d{2})?\b|[+-]\d{2}'\d{2}", norm)
+        or (not is_taper_ratio and re.search(r"\b\d{1,2}:\d{2}(?::\d{2})?\b|[+-]\d{2}'\d{2}", norm))
+        or (not is_taper_ratio and re.fullmatch(r"\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?", norm))
+        or re.fullmatch(r"\d+(?:\.\d+)?\s*(?:kg|kgs|g|gm|gms|lb|lbs|oz)\b\.?", norm, re.I)
+        or re.fullmatch(r"\d+\s*no\.?'?s\.?", norm, re.I)
+        or re.match(r"^[±+\-]\s*(?:\d+(?:\.\d+)?|\.\d+)\s*UNLESS\s+(?:OTHERWISE\s+)?STATED\b", norm, re.I)
         or re.fullmatch(r"[A-HJ-Z]0\d(?:\s+[A-Z]\d{1,2})?|[A-Z]\d\s+[A-Z]\d|Ø0\d(?:\s+[A-Z]\d{1,2})?", norm, re.I)
         or re.fullmatch(r"\d{3,}[A-Za-z]{1,4}\d+(?:\s+[A-Za-z0-9]{1,3})?", norm)
         or re.fullmatch(r"\d+\s*%", norm)
@@ -1444,10 +1613,11 @@ def parse_dimension(
 
     # Normalize international / OCR dimension idioms before structural pattern matching
     extra_notes = list(norm_notes)
-    # OCR doubled decimal/comma ("0.,5" -> "0.5"), OCR prime for degree ("8X 45'" -> "8X 45°"),
+    # OCR doubled decimal/comma ("0.,5" -> "0.5"), OCR prime for degree ("8X 45'" -> "8X 45°", never in DMS like "12° 30'"),
     # circled ① before digit ("①4" -> "Ø4"), "@ 70" -> "Ø70", "D86" -> "Ø86"
     norm = re.sub(r"(\d)\.,(\d)", r"\1.\2", norm)
-    norm = re.sub(r"(?<=\d)\s*'(?=\s*$)", "°", norm)
+    if "°" not in norm:
+        norm = re.sub(r"(?<=\d)\s*'(?=\s*$)", "°", norm)
     norm = re.sub(r"^①\s*(?=\d)", "Ø", norm)
     norm = re.sub(r"^@\s+(?=\d)", "Ø", norm)
     norm = re.sub(r"^D(?=\d{2,3}(?:\.\d+)?(?:\s|$|[±+\-/]))", "Ø", norm)
@@ -1500,14 +1670,17 @@ def parse_dimension(
     qty = 1
     m_qty = re.match(r"^(\d+)\s*[xX×]\s*(.+)$", norm)
     if m_qty:
-        # Don't mistake chamfer "5x45°" or "3x45" for qty=5 on linear 45,
+        # Don't mistake chamfer "5x45°", "3x45", or "10 x 45° Typ" for qty=10 on angle 45,
         # while preserving bolt-circle angular spacing like "8X 45°" (qty=8, 45°).
+        rhs_q = m_qty.group(2).strip()
         is_bolt_angle = bool(re.match(r"^\d+X\s+45\s*°$", norm))
-        if is_bolt_angle or not re.fullmatch(r"45\s*°?", m_qty.group(2).strip()):
+        is_chamfer_tail = bool(re.fullmatch(r"45\s*°?(?:\s+(?:TYP(?:ICAL)?\.?|REF\.?|MAX\.?|MIN\.?))?", rhs_q, re.I))
+        has_chamfer_qual = bool(re.search(r"\b(?:TYP(?:ICAL)?|REF|MAX|MIN)\b", rhs_q, re.I))
+        if (is_bolt_angle and not has_chamfer_qual) or not is_chamfer_tail:
             qty = int(m_qty.group(1))
-            norm = m_qty.group(2).strip()
+            norm = rhs_q
         else:
-            norm = f"{m_qty.group(1)} x 45°"
+            norm = f"{m_qty.group(1)} x {rhs_q}"
     hole_count = qty if pcd_diameter is not None else None
     if pcd_diameter is not None:
         count_match = re.search(r"\b(\d+)\s*(?:HOLES?|HOLS?)\b", norm, re.IGNORECASE)
@@ -1528,6 +1701,52 @@ def parse_dimension(
         penalty += 0.20
         force_needs_review = True
         extra_notes.append("leading '0' heuristically interpreted as Ø")
+
+    # Extended global 2D engineering drawing patterns (SØ/SR/CR/□/HEX/A/F, DMS angles,
+    # arc/chord length, extended threads MJ/Tr/ACME/Rd/Pg/G/R/Rp/Rc/BSF/BA/UNJ/UNR/#10-32,
+    # ISO 286 fits, fractional & feet-inches, taper/slope/Morse/draft, cbore/csk/sf,
+    # slot/keyway/groove/undercut/knurl/DIN, ISO 13715 edge break, sheet metal bend,
+    # ISO 2553 weld, hardness & case depth, multi-language qualifiers).
+    ext_hit = parse_extended_engineering_pattern(
+        raw,
+        norm,
+        default_unit=force_unit or default_unit,
+        qty=qty,
+        is_reference=is_reference,
+    )
+    if ext_hit is not None:
+        if pcd_diameter is not None:
+            ext_hit["pcd_diameter"] = pcd_diameter
+            ext_hit["hole_count"] = hole_count
+            ext_hit["start_angle_deg"] = 0.0
+        if (
+            not is_reference
+            and ext_hit.get("tol_plus") is None
+            and ext_hit.get("tol_minus") is None
+            and ext_hit.get("type") != "thread"
+            and ext_hit.get("sub_type") not in ("weld", "hardness", "iso_fit", "morse_taper", "sheet_metal_bend", "standard_feature")
+            and general_tolerance is not None
+        ):
+            gen_tol_ext = general_tolerance.get_general_tolerance(
+                float(ext_hit["nominal"]),
+                int(ext_hit.get("decimals") or 0),
+                is_angle=(ext_hit.get("type") == "angle"),
+                is_chamfer=(ext_hit.get("type") == "chamfer"),
+            )
+            if gen_tol_ext is not None:
+                ext_hit["tol_plus"] = _round_num(gen_tol_ext)
+                ext_hit["tol_minus"] = _round_num(gen_tol_ext)
+                ext_hit["min"] = _round_num(float(ext_hit["nominal"]) - gen_tol_ext)
+                ext_hit["max"] = _round_num(float(ext_hit["nominal"]) + gen_tol_ext)
+                std_lbl_ext = (general_tolerance.standard or "").strip()
+                if std_lbl_ext and std_lbl_ext != "Unspecified":
+                    ext_hit["needs_review"] = False
+                    ext_hit["note"] = (
+                        f"{ext_hit['note']}; tolerance assumed from general tolerance ({std_lbl_ext})"
+                        if ext_hit.get("note")
+                        else f"tolerance assumed from general tolerance ({std_lbl_ext})"
+                    )
+        return ext_hit
 
     # Check if angle
     is_angle_hint = "°" in norm or bool(re.search(r"\bDEG(?:REES?)?\b", norm, re.IGNORECASE))
@@ -1601,7 +1820,7 @@ def parse_dimension(
             re.IGNORECASE,
         )
         m_uth = re.match(
-            rf"^(\d+\s*/\s*\d+|{_NUM})\s*[-–]\s*(\d+(?:\.\d+)?)\s*(UNC|UNF|UNEF|UNS|NPT|NPTF|BSP[PF]?|BSW)\b(?:\s*[-–]\s*([123][AB]\b|LH|RH))?(.*)$",
+            rf"^(\d+\s*/\s*\d+|{_NUM})\s*[\"″]?\s*[-–]\s*(\d+(?:\.\d+)?)\s*(UNC|UNF|UNEF|UNS|NPT|NPTF|BSP[PF]?|BSW)\b(?:\s*[-–]\s*([123][AB]\b|LH|RH))?(.*)$",
             body,
             re.IGNORECASE,
         )
@@ -1615,6 +1834,10 @@ def parse_dimension(
             thread_designation = f"M{d_s}" + (f"x{p_s}" if p_s else "") + (f"-{cls_s}" if cls_s else "")
             has_tol = True
             tail = (th_tail or "").strip()
+            m_th_dep = re.search(rf"(?:[↓↧]|DEPTH|DEEP|DP\.?)\s*[:=]?\s*({_NUM})", tail, re.I)
+            if m_th_dep:
+                depth_val = _to_float(m_th_dep.group(1))
+                tail = (tail[:m_th_dep.start()] + " " + tail[m_th_dep.end():]).strip()
             extra_notes.append(f"thread {thread_designation}")
         elif m_uth:
             dia_s, tpi_s, series_s, cls_s, th_tail = m_uth.groups()
@@ -1781,6 +2004,17 @@ def parse_dimension(
             decimals = _count_decimals(val_s)
 
     if nominal is None:
+        # Future-proof universal structural fallback for unseen / novel 2D drawing callout structures
+        return parse_unknown_structure(
+            raw,
+            norm,
+            default_unit=force_unit or default_unit,
+            qty=qty,
+            is_reference=is_reference,
+        )
+
+    # Reject invalid zero/non-positive chamfer, radius, or diameter (e.g. OCR-clipped '2xC0.')
+    if nominal <= 0.0 and dim_type in ("chamfer", "radius", "diameter"):
         return None
 
     # Parse trailing callout qualifiers ("4X", "THRU", "TYP", "KEY") cleanly before tolerance parsing
@@ -1806,10 +2040,19 @@ def parse_dimension(
             if tol_note:
                 extra_notes.append(tol_note)
         elif tail.strip():
-            # Unparsed trailing text left over -> reject if clearly non-dimension garbage, else flag review
+            # Unparsed trailing text left over -> try universal structural fallback for novel engineering syntax
             clean_tail = tail.strip()
             allowed_tail_re = r"\b(?:TYP|REF|MAX|MIN|DEEP|THK|THRU|THROUGH|TAP|THREAD|LH|RH|KEY|DEPTH\s+SHOWN|TO\s+DEPTH(?:\s+SHOWN)?)\b"
             if re.search(r"[A-Za-z]{3,}", clean_tail) and not re.search(allowed_tail_re, clean_tail, re.I):
+                fb_hit = parse_unknown_structure(
+                    raw,
+                    norm,
+                    default_unit=force_unit or default_unit,
+                    qty=qty,
+                    is_reference=is_reference,
+                )
+                if fb_hit is not None:
+                    return fb_hit
                 return None
             if dim_type != "thread" or not re.search(allowed_tail_re, clean_tail, re.I):
                 penalty += 0.15

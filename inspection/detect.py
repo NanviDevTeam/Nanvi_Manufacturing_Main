@@ -20,6 +20,23 @@ from typing import Any, Callable, Optional, Sequence
 import cv2
 import numpy as np
 
+from inspection.drawing_patterns import (
+    BALLOON_ID_RE,
+    BARE_NOM_RE,
+    BOM_MATERIAL_TOKEN_RE,
+    CONFIDENTIAL_NOTICE_RE,
+    ENCLOSED_BALLOON_MAP,
+    ENGINEERING_KEYWORD_RE,
+    EXPLICIT_DEPTH_TOKEN_RE,
+    GDT_LEAD_CHARS,
+    HOLE_CALLOUT_PREFIX_RE,
+    QTY_PREFIX_RE,
+    RC_PREFIX_RE,
+    ROUGHNESS_PROCESS_WORDS,
+    SURFACE_FINISH_RE,
+    extract_surface_finish_info,
+    format_balloon_id,
+)
 from inspection.parser import (
     GeneralToleranceLookup,
     check_dual_unit_match,
@@ -85,22 +102,11 @@ YOLO_TAXONOMY_ALIASES: dict[str, str] = {
     "general_note": "note",
 }
 
-_GDT_LEAD_CHARS = set("⊕⌖⌒⌢⌓⌣⏥▱⊥⟂∠∥⫽◎⌯↗⌰○◯⌭⎯⏤—")
+_GDT_LEAD_CHARS = set(GDT_LEAD_CHARS)
 _CJK_CHAR_RE = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\u3400-\u4dbf\u4e00-\u9fff]")
-_SURFACE_FINISH_RE = re.compile(
-    r"(?:^|\b)(?:"
-    r"(?:R[aztqαΑ]|Sa|Sq)\s*[=:]?\s*\d+(?:\s*[.,]\s*\d+)?(?:\s*(?:µm|um|μm|µin|uin))?"
-    r"|\bN(?:1[0-2]|[1-9])\b"
-    r"|[▽√]\s*\d+(?:[.,]\d+)?"
-    r"|\b(?:0\.4|0\.8|1\.6|3\.2|6\.3|12\.5|25)\s*(?:µm|um|μm|µin|uin)\b"
-    r")",
-    re.IGNORECASE,
-)
-_ENCLOSED_BALLOON_MAP: dict[str, int] = {
-    **{chr(0x2460 + i): i + 1 for i in range(20)},  # ① .. ⑳
-    **{chr(0x3251 + i): 21 + i for i in range(15)},  # ㉑ .. ㉟
-}
-_BALLOON_INT_RE = re.compile(r"^#?([1-9][0-9]{0,2})(?:-([1-9][0-9]?)|([A-HJ-NP-Z]))?$")
+_SURFACE_FINISH_RE = SURFACE_FINISH_RE
+_ENCLOSED_BALLOON_MAP: dict[str, int] = dict(ENCLOSED_BALLOON_MAP)
+_BALLOON_INT_RE = BALLOON_ID_RE
 _REVISION_MARKER_RE = re.compile(r"^B\s*([1-9][0-9]{0,2})$", re.IGNORECASE)
 _ZONE_DELTA_NOISE_RE = re.compile(r"^[A-HJ-NP-Z][1-9](?:[A-Z]{1,3})?$")
 _DATUM_HYPHEN_RE = re.compile(r"^\s*[-|\[(\{]\s*([A-HJ-NP-Z])\s*[-|\])\}]\s*$")
@@ -109,21 +115,25 @@ _BORDER_ZONE_MARKER_RE = re.compile(r"^(?:[0-9]|1[0-9]|2[0-4]|[A-HJ-NP-Z])$")
 
 
 def _format_balloon_match(m: re.Match[str]) -> int | str:
-    """Convert a `_BALLOON_INT_RE` match to an int or sub-balloon string (e.g. '21-1', '3A')."""
-    if m.group(2):
-        return f"{m.group(1)}-{m.group(2)}"
-    if m.group(3):
-        return f"{m.group(1)}{m.group(3)}"
+    """Convert a balloon regex match to an int or sub-balloon string (e.g. '21-1', '21.1', '3A')."""
+    formatted = format_balloon_id(m.group(0))
+    if formatted is not None:
+        return formatted
+    if m.lastindex and m.lastindex >= 3 and m.group(3):
+        sep = "." if m.group(2) == "." else "-"
+        return f"{m.group(1)}{sep}{m.group(3)}"
+    if m.lastindex and m.lastindex >= 4 and m.group(4):
+        return f"{m.group(1)}{m.group(4).upper()}"
     return int(m.group(1))
-_EXPLICIT_DEPTH_TOKEN_RE = re.compile(r"(?:[↓↧]|\bDEPTH\b|\bDEEP\b|\bDP\.?\b)", re.I)
-_HOLE_CALLOUT_PREFIX_RE = re.compile(r"^(?:\d+\s*[xX×]\s*)?(?:Ø|⌀|ø|∅|DIA\.?|M\d+)", re.I)
+_EXPLICIT_DEPTH_TOKEN_RE = EXPLICIT_DEPTH_TOKEN_RE
+_HOLE_CALLOUT_PREFIX_RE = HOLE_CALLOUT_PREFIX_RE
 _HOLE_DEPTH_SPLIT_RE = re.compile(
     r"^(?P<main>.+?)\s*(?:[/,;x×]|(?<=[°\dA-Za-z)\]\"])\s+|\s+-\s+)\s*"
     r"(?P<depth>(?:[↓↧]\s*\.?\d+(?:[.,]\d+)?|\b(?:DEPTH|DP\.?)\s*[:=]?\s*\.?\d+(?:[.,]\d+)?|\d*(?:[.,]\d+)?\s*\b(?:DEEP|DP\.?|DEPTH)\b)(?:[^A-Za-z\n]{0,20})?)$",
     re.I,
 )
 _NON_DIM_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^(?:SCALE|SHEET|REV|REVISION|DWG|DRAWING|PAGE|DATE|ISO|ASME|DIN|ANSI|ASTM)\b", re.I),
+    re.compile(r"^(?:SCALE|SHEET|REV|REVISION|DWG|DRAWING|PAGE|DATE|ISO|ASME|DIN|ANSI|ASTM|JIS|GB/T|GOST|BS|NF|IS)\b", re.I),
     re.compile(r"^(?:SECTION|DETAIL|VIEW|PROJECTION|THIRD|FIRST|ANGLE)\b", re.I),
     re.compile(r"^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}$"),  # dates like 05/07/15
     re.compile(r"^\d+\s*:\s*\d+$"),  # pure scale 1:2, 2:1 (no units/tolerance/symbol)
@@ -1019,7 +1029,7 @@ def _detect_pill_and_fcf_contours(
                 up_x, up_y, up_w, up_h = [int(v) for v in up["bbox"][:4]]
                 if up_w <= 155 and bw <= up_w - 6 and up_h > 8:
                     return True
-                if bw <= 145 and up_h > 8:
+                if bw <= 145 and up_h > 8 and up_w >= 0.72 * bw and up_h >= 0.72 * bh:
                     c_sz_f = max(2, int(round(0.12 * up_h)))
                     fc_corners = [
                         gray[up_y : min(h, up_y + c_sz_f), up_x : min(w, up_x + c_sz_f)],
@@ -1410,21 +1420,7 @@ def _detect_pill_and_fcf_contours(
     return uniq_pills, uniq_fcfs
 
 
-_ROUGHNESS_PROCESS_WORDS: frozenset[str] = frozenset(
-    {
-        "GRINDED",
-        "GROUND",
-        "LAPPED",
-        "HONED",
-        "POLISHED",
-        "REAMED",
-        "TURNED",
-        "MILLED",
-        "SUPERFINISHED",
-        "BUFFED",
-        "BROACHED",
-    }
-)
+_ROUGHNESS_PROCESS_WORDS: frozenset[str] = ROUGHNESS_PROCESS_WORDS
 
 
 def _detect_roughness_triangles(
@@ -1860,8 +1856,8 @@ def _merge_gdt_and_prefix_callouts(
                 }
             )
 
-    # Merge quantity prefixes ("2x", "4X", "2 x") immediately left of a dimension token/callout
-    _qty_prefix_re = re.compile(r"^\d+\s*[xX]$")
+    # Merge quantity prefixes ("2x", "4X", "2×", "QTY 4", "4 NOS", "4 PLCS") immediately left of a dimension token/callout
+    _qty_prefix_re = QTY_PREFIX_RE
     sorted_all = sorted(tokens, key=lambda t: (t["bbox"][1], t["bbox"][0]))
     for idx_q, qtok in enumerate(sorted_all):
         qtxt = str(qtok.get("text", "")).strip()
@@ -2018,13 +2014,21 @@ def _merge_gdt_and_prefix_callouts(
                 }
             )
 
-    # Merge standalone bilateral tolerance tokens (e.g. "#1", "±0.1", "±1°") stacked directly below or right of a bare numeric value (e.g. "56")
-    _bilat_tol_re = re.compile(r"^[±#]\s*\d+(?:[.,]\d+)?\s*°?$")
-    _bare_nom_re = re.compile(r"^\d+(?:[.,]\d+)?\s*°?$")
+    # Merge standalone bilateral/unilateral tolerance tokens (e.g. "#1", "±0,2", "±1°", "0/-0,3", "+0,2/0")
+    # stacked directly below/above or right of a bare numeric/diameter value (e.g. "Ø26", "Ø18,8", "Ø11", "1").
+    def _is_leading_dot_in_tol(tok_s: str) -> bool:
+        return bool(re.match(r"^[+-]\s*\.\d+$", str(tok_s or "").strip()))
+
+    def _is_comma_mm_tol(tok_s: str) -> bool:
+        return bool(re.search(r",\d+", str(tok_s or "").strip()))
+
+    _bilat_tol_re = re.compile(r"^(?:[±#]\s*\d+(?:[.,]\d+)?\s*°?|[+-]?\d+(?:[.,]\d+)?\s*/\s*[+-]?\d+(?:[.,]\d+)?)$")
+    _bare_nom_re = BARE_NOM_RE
     for tol_tok in sorted_all:
         ttxt = str(tol_tok.get("text", "")).strip()
         if not _bilat_tol_re.match(ttxt):
             continue
+        tol_has_leading_dot = bool(re.search(r"(?:^|[/\s±#+-])\.\d+", ttxt))
         tx_t, ty_t, tw_t, th_t = tol_tok["bbox"]
         tcx_t = tx_t + tw_t / 2.0
         tcy_t = ty_t + th_t / 2.0
@@ -2034,17 +2038,22 @@ def _merge_gdt_and_prefix_callouts(
             btxt = str(cand.get("text", "")).strip()
             if not _bare_nom_re.match(btxt):
                 continue
+            # Never merge a leading-dot inch tolerance onto a comma-decimal/integer mm base (or vice versa)
+            if tol_has_leading_dot and not re.match(r"^[Ø⌀ø∅RC]?\s*\.\d+", btxt) and ("," in btxt or "." not in btxt):
+                continue
             bx_c, by_c, bw_c, bh_c = cand["bbox"]
             bcx_c = bx_c + bw_c / 2.0
             bcy_c = by_c + bh_c / 2.0
-            both_vert = (bh_c > 1.35 * bw_c) and (th_t > 1.35 * tw_t)
-            if both_vert:
-                # Rotated vertical dimensions stack tolerances above/below in the same X column; never grab horizontally across neighbors
+            tol_is_vert = th_t > 1.35 * tw_t
+            both_vert = (bh_c > 1.35 * bw_c) and tol_is_vert
+            if both_vert or (tol_is_vert and abs(tcx_t - bcx_c) <= max(10.0, 0.55 * max(bw_c, tw_t))):
+                # Rotated vertical dimensions stack tolerances above/below in the same X column (including
+                # single rotated digits like '1' whose bbox is wider than tall); never grab horizontally across neighbors
                 v_below = ty_t - (by_c + bh_c)
                 v_above = by_c - (ty_t + th_t)
                 stacked_tol = (
                     abs(tcx_t - bcx_c) <= max(14.0, 0.85 * max(bw_c, tw_t))
-                    and (-6.0 <= v_below <= max(28.0, 1.15 * max(bw_c, tw_t)) or -6.0 <= v_above <= max(28.0, 1.15 * max(bw_c, tw_t)))
+                    and (-8.0 <= v_below <= max(28.0, 1.15 * max(bw_c, tw_t)) or -8.0 <= v_above <= max(28.0, 1.15 * max(bw_c, tw_t)))
                 )
                 inline_tol = False
             else:
@@ -2054,9 +2063,11 @@ def _merge_gdt_and_prefix_callouts(
                     -6.0 <= v_gap <= max(28.0, 1.15 * max(bh_c, th_t))
                     and abs(tcx_t - bcx_c) <= max(48.0, 1.35 * max(bw_c, tw_t))
                 )
+                # Allow slight horizontal overlap (e.g. '26' + '±0,2' at -8px, 'Ø18,8' + '0/-0,3' at -16px)
                 inline_tol = (
                     abs(tcy_t - bcy_c) <= max(14.0, 0.80 * max(bh_c, th_t))
-                    and -4.0 <= h_gap <= max(32.0, 1.60 * max(bw_c, tw_t))
+                    and -20.0 <= h_gap <= max(32.0, 1.60 * max(bw_c, tw_t))
+                    and tx_t >= bx_c + 0.25 * bw_c
                 )
             if stacked_tol or inline_tol:
                 sc_t = math.hypot(tcx_t - bcx_c, tcy_t - bcy_c)
@@ -2069,9 +2080,10 @@ def _merge_gdt_and_prefix_callouts(
             uy0 = min(by_c, ty_t)
             ux1 = max(bx_c + bw_c, tx_t + tw_t)
             uy1 = max(by_c + bh_c, ty_t + th_t)
+            sep_t = " " if "/" in ttxt else ""
             candidates.append(
                 {
-                    "text": f"{str(best_base.get('text', '')).strip()} {ttxt}",
+                    "text": f"{str(best_base.get('text', '')).strip()}{sep_t}{ttxt}",
                     "bbox": [ux0, uy0, ux1 - ux0, uy1 - uy0],
                     "confidence": min(float(best_base.get("confidence", 0.85)), float(tol_tok.get("confidence", 0.85))),
                     "source": best_base.get("source", "ocr"),
@@ -2080,9 +2092,63 @@ def _merge_gdt_and_prefix_callouts(
                 }
             )
 
+    # Merge stacked two-token unilateral tolerances (e.g. 'Ø18,8' + '0' / '-0,3' -> 'Ø18,8 +0/-0,3',
+    # '11' + '+0,2' / '0' -> '11 +0,2/0') when upper/lower tolerance spans sit right of the base value.
+    _uni_tok_re = re.compile(r"^[+-]?(?:0|\d+(?:[.,]\d+)?)$")
+    for cand in list(candidates):
+        btxt_u = str(cand.get("text") or "").strip()
+        if not _bare_nom_re.match(btxt_u):
+            continue
+        bx_u, by_u, bw_u, bh_u = cand["bbox"]
+        bcy_u = by_u + bh_u / 2.0
+        # Collect small tolerance-sized tokens sitting directly to the right (allowing slight PDF overlap)
+        r_tols = [
+            tk for tk in sorted_all
+            if tk is not cand
+            and _uni_tok_re.match(str(tk.get("text") or "").strip())
+            and tk["bbox"][3] <= max(24.0, 0.78 * bh_u)
+            and (bx_u + 0.35 * bw_u) <= tk["bbox"][0] <= (bx_u + bw_u + max(18.0, 0.65 * bh_u))
+            and (by_u - 10.0) <= (tk["bbox"][1] + tk["bbox"][3] / 2.0) <= (by_u + bh_u + 10.0)
+        ]
+        if len(r_tols) == 2:
+            r_tols.sort(key=lambda t: t["bbox"][1])
+            hi_t, lo_t = r_tols[0], r_tols[1]
+            hi_s, lo_s = str(hi_t["text"]).strip(), str(lo_t["text"]).strip()
+            # At least one must carry an explicit sign (+ or -) and they must be vertically stacked
+            # Never mix a comma-decimal mm tolerance with a leading-dot inch tolerance (e.g. '-0,2' + '+.000')
+            both_mixed_unit = (
+                (_is_leading_dot_in_tol(hi_s) and _is_comma_mm_tol(lo_s))
+                or (_is_leading_dot_in_tol(lo_s) and _is_comma_mm_tol(hi_s))
+            )
+            base_is_inch = bool(re.match(r"^[Ø⌀ø∅RC]?\s*\.\d+", btxt_u))
+            tol_is_inch = _is_leading_dot_in_tol(hi_s) or _is_leading_dot_in_tol(lo_s)
+            if (
+                not both_mixed_unit
+                and not (tol_is_inch and not base_is_inch and ("," in btxt_u or "." not in btxt_u))
+                and (hi_s[0] in "+-" or lo_s[0] in "+-")
+                and lo_t["bbox"][1] > hi_t["bbox"][1] + 0.35 * hi_t["bbox"][3]
+                and abs((hi_t["bbox"][0] + hi_t["bbox"][2] / 2.0) - (lo_t["bbox"][0] + lo_t["bbox"][2] / 2.0)) <= max(28.0, 1.2 * max(hi_t["bbox"][2], lo_t["bbox"][2]))
+            ):
+                if hi_s == "0" and lo_s.startswith("-"):
+                    hi_s = "+0"
+                ux0 = min(bx_u, hi_t["bbox"][0], lo_t["bbox"][0])
+                uy0 = min(by_u, hi_t["bbox"][1], lo_t["bbox"][1])
+                ux1 = max(bx_u + bw_u, hi_t["bbox"][0] + hi_t["bbox"][2], lo_t["bbox"][0] + lo_t["bbox"][2])
+                uy1 = max(by_u + bh_u, hi_t["bbox"][1] + hi_t["bbox"][3], lo_t["bbox"][1] + lo_t["bbox"][3])
+                candidates.append(
+                    {
+                        "text": f"{btxt_u} {hi_s}/{lo_s}",
+                        "bbox": [ux0, uy0, ux1 - ux0, uy1 - uy0],
+                        "confidence": min(float(cand.get("confidence", 0.85)), float(hi_t.get("confidence", 0.85)), float(lo_t.get("confidence", 0.85))),
+                        "source": cand.get("source", "ocr"),
+                        "_priority_gdt": True,
+                        "_sub_bboxes": [list(cand["bbox"][:4]), list(hi_t["bbox"][:4]), list(lo_t["bbox"][:4])],
+                    }
+                )
+
     # Merge diagonally or horizontally split R0./C0. prefix tokens (OCR splits rotated callouts at the decimal dot,
     # e.g. "RO" + "3" -> "R0.3", "RO" + "2MAX" -> "R0.2MAX", "CO." + "5" -> "C0.5")
-    _rc_prefix_re = re.compile(r"^([RC])[O0o][.,]?$", re.I)
+    _rc_prefix_re = RC_PREFIX_RE
     _rc_tail_re = re.compile(r"^\.?(\d+(?:[.,]\d+)?)\s*(MAX|MIN|TYP)?$", re.I)
     consumed_rc_ids: set[int] = set()
     merged_rc_cands: list[dict[str, Any]] = []
@@ -2180,8 +2246,14 @@ def _is_mostly_letter_ocr_token(text: str) -> bool:
     alphas = sum(ch.isalpha() for ch in s)
     if alphas <= digits:
         return False
-    # Preserve valid engineering codes like threads (M10x1.5, BSW 3/8"X5/8"), fits (H7), roughness (Ra3.2/Rz6.3), thickness, explicit dimensions
-    if re.search(r"(?:^|\b)(?:M\d+(?:\.\d+)?(?:\s*[x×]|$)|[HhGg]\d{1,2}\b|R[aztqαΑ]?\s*\d|(?:THICKNESS|THK)\s*[:=]?\s*\d|(?:BSW|BSP|BSPT|UNC|UNF|NPT|PCD|DRILL|GAUGE|PLACES)\b)", s, re.I):
+    # Preserve valid engineering codes like threads, fits, roughness, hardness, welds, sheet metal, DIN/ISO features
+    if re.search(
+        r"(?:^|\b)(?:M[Jj]?\d+(?:\.\d+)?(?:\s*[x×]|$)|Tr\d+|ACME|Rd\d+|Pg\d+|[HhGgKkMmNnPpRrSsJjFfEeDd]\d{1,2}(?:/[A-Za-z]{1,2}\d{1,2})?\b"
+        r"|R(?:max|sm|mr|pk|vk|k|[aztqpmvkαΑ])?\s*\d|S[aqzpv]\s*\d|(?:RMS|AA)\s*\d|\d+\s*(?:HRC|HRB|HRA|HV\d*|HBW?|HSD)\b"
+        r"|(?:THICKNESS|THK)\s*[:=]?\s*\d|(?:BSW|BSF|BSP|BSPP|BSPT|BA|UNC|UNF|UNEF|UNS|UNJ|UNR|UNM|NPT|NPTF|NPSC|NPSM|NPSL|PCD|DRILL|GAUGE|PLACES|ARC|CHORD|TAPER|SLOPE|DRAFT|MORSE|MT\d|CBORE|CSK|SLOT|KEYWAY|GROOVE|UNDERCUT|KNURL|BEND|WELD|FILLET|DIN\s*\d+|ISO\s*13715)\b)",
+        s,
+        re.I,
+    ):
         return False
     if re.search(r"[±°Ø⌀ø∅]|(?:\d+\.\d+)", s) and digits >= 2 and not re.search(r"[A-Za-z]{4,}\d|\d[A-Za-z]{4,}", s):
         return False
@@ -2197,7 +2269,9 @@ def _is_non_dimension_noise(text: str) -> bool:
     if not s or len(s) > 64:
         return True
     if any(p.match(s) for p in _NON_DIM_PATTERNS):
-        return True
+        # Allow legitimate engineering standard feature callouts (ISO 13715 edge break, DIN 509/76/6885/471/472/82)
+        if not re.match(r"^(?:ISO\s*13715\b|DIN\s*(?:509|76|6885|471|472|82)\b)", s, re.I):
+            return True
     # Revision/grid delta markers (e.g. "C1", "C7", "C2BI", "B 1", "B2", "D01", "C01", "C03", "C5 B2", "D01 B11", "Ø01",
     # "17 KEY B05 D01", "Ø07 B04 14") and zero-padded fake integers ("006", "001")
     if re.fullmatch(
@@ -2213,13 +2287,19 @@ def _is_non_dimension_noise(text: str) -> bool:
     # PDF digital-signature timestamps & timezone offsets (e.g. "10:55:49 +03'00°")
     if re.search(r"\b\d{1,2}:\d{2}(?::\d{2})?\b|[+-]\d{2}'\d{2}", s):
         return True
+    # Non-dimensional physical quantities from notes/specs (mass, weight, load, speed, pressure, duration)
+    if re.search(r"\d\s*(?:kg|kgs|lb|lbs|oz|rpm|MPa|GPa|kN|N|hrs?|min|sec|mm2|cm2|cm³|mm³|°C|°F)\s*$", s, re.I):
+        if not re.search(r"\b(?:MIN|MAX|DEEP|THRU|THROUGH)\s*$", s, re.I):
+            return True
+    if re.fullmatch(r"\d+(?:[.,]\d+)?\s*g", s, re.I):
+        return True
     if not re.fullmatch(r"R\d+(?:[.,]\d+)?", s, re.I) and (_ZONE_DELTA_NOISE_RE.fullmatch(s) or _REVISION_MARKER_RE.fullmatch(s)):
         return True
-    # Single digit + single letter OCR noise (e.g. "1L"), bare quantity prefixes ("2X", "10X", "11X"),
-    # malformed double-dot/zero-decimal tolerance fragments ("..007", ".000"),
+    # Standalone quantity suffixes ("4 No.s", "2 No.s"), single digit + single letter OCR noise (e.g. "1L", "n5"),
+    # bare quantity prefixes ("2X", "10X", "11X"), malformed double-dot/zero-decimal tolerance fragments ("..007", ".000"),
     # bare signed tolerance fragments ("+0.2", "-0.2", "0"), or standalone "@6 PLACES" count labels
     if re.fullmatch(
-        r"\d[A-Za-z]|\d+\s*[xX×]|[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)|0(?:[.,]0+)?|\.{2,}\d+|\.0+|@\s*\d{1,3}\s*(?:PLACES?|PLS\.?)",
+        r"\d+\s*no\.?'?s\.?|\d[A-Za-z]|[A-BD-LN-PQS-Z]\d|\d+\s*[xX×]|[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)|0(?:[.,]0+)?|\.{2,}\d+|\.0+|@\s*\d{1,3}\s*(?:PLACES?|PLS\.?)",
         s,
         re.I,
     ):
@@ -2231,14 +2311,7 @@ def _is_non_dimension_noise(text: str) -> bool:
         return True
     # Multi-word prose sentence with spaces (>3 alphabetic words)
     alpha_words = re.findall(r"[A-Za-z]{3,}", s)
-    if len(alpha_words) >= 3 and not any(
-        kw in s.upper()
-        for kw in (
-            "MAX", "MIN", "DEEP", "DEPTH", "THRU", "THROUGH", "TYP", "DRILL", "CBORE", "CSINK",
-            "PCD", "BSW", "BSP", "BSPT", "UNC", "UNF", "NPT", "REAM", "BORE", "TAP",
-            "OVER", "GAUGE", "BALL", "PIN",
-        )
-    ):
+    if len(alpha_words) >= 3 and not ENGINEERING_KEYWORD_RE.search(s):
         return True
     return False
 
@@ -2307,7 +2380,11 @@ def _extract_paragraph_callout_specs(
 ) -> list[tuple[str, str, dict[str, Any]]]:
     """Extract embedded thread, PCD, hole-depth, and gauge-ball specs from multi-clause callout lines."""
     raw = str(text or "").strip()
-    if not raw or not re.search(r"\b(?:DRILL|REAM|BORE|TAP|PCD|BSW|BSP|BSPT|UNC|UNF|NPT|OVER)\b", raw, re.I):
+    if not raw or not re.search(
+        r"\b(?:DRILL|REAM|BORE|TAP|PCD|BSW|BSF|BSP|BSPP|BSPT|UNC|UNF|UNJ|UNR|NPT|MJ|TR|ACME|CBORE|C/?BORE|CSK|CSINK|C/?SINK|SF|SPOTFACE|SLOT|KEYWAY|GROOVE|UNDERCUT|HRC|HRB|HRA|HV\d*|HBW?|HSD|CASE\s+DEPTH|OVER)\b",
+        raw,
+        re.I,
+    ):
         return []
 
     norm = re.sub(r"(?<=\d)\.\s+(?=\d)", ".", raw)
@@ -2423,6 +2500,27 @@ def _extract_paragraph_callout_specs(
             p_gb["note"] = f"OVER {what_u}; {cur_n}" if cur_n else f"OVER {what_u}"
             extracted.append((_map_dimension_type_to_class(p_gb), f"Ø{gb_body} ({what_u})", p_gb))
 
+    # 5. Extended thread / hole feature / machining / hardness clauses inside multi-clause notes (strictly additive)
+    _extra_clause_patterns = (
+        r"\b(?:MJ|Tr|ACME|Rd|Pg|BSF|Rp|Rc)\s*\d+(?:\s*/\s*\d+|\.\d+)?(?:\s*[xX×]\s*\d+(?:\.\d+)?)?(?:\s*[-–]\s*[0-9][A-Za-z](?:[0-9][A-Za-z])?)?",
+        r"\b(?:CBORE|C/?BORE|CSK|CSINK|C/?SINK|SF|SPOT\s*FACE)\s*(?:Ø|DIA\.?)?\s*\d+(?:\.\d+)?(?:\s*[xX×]\s*\d+(?:\.\d+)?\s*°?)?(?:\s*(?:[↓↧]|DEEP|DEPTH|DP\.?)\s*\d+(?:\.\d+)?)?",
+        r"\b(?:SLOT|KEYWAY|GROOVE|UNDERCUT)\s*[:=]?\s*\d+(?:\.\d+)?(?:\s*[xX×]\s*\d+(?:\.\d+)?)?",
+        r"\b\d+(?:\.\d+)?(?:\s*(?:[-–~]|TO)\s*\d+(?:\.\d+)?)?\s*(?:HRC|HRB|HRA|HV\d*|HBW?|HSD)\b",
+        r"\bCASE\s+DEPTH\s*[:=]?\s*\d+(?:\.\d+)?(?:\s*(?:[-–~]|TO)\s*\d+(?:\.\d+)?)?\s*(?:mm|in)?",
+    )
+    seen_labels = {lbl.upper() for _, lbl, _ in extracted}
+    for pat_ex in _extra_clause_patterns:
+        for m_ex in re.finditer(pat_ex, norm, re.I):
+            clause = m_ex.group(0).strip()
+            if not clause or clause.upper() in seen_labels:
+                continue
+            p_ex_c = _parse_dimension_with_hole_depth(clause, default_unit=default_unit, general_tolerance=general_tolerance)
+            if p_ex_c is not None:
+                p_ex_c["qty"] = max(qty_para, int(p_ex_c.get("qty") or 1))
+                p_ex_c["raw_text"] = raw
+                extracted.append((_map_dimension_type_to_class(p_ex_c), clause, p_ex_c))
+                seen_labels.add(clause.upper())
+
     return extracted
 
 
@@ -2459,11 +2557,7 @@ def _is_geometry_hallucinated_single_digit(gray: np.ndarray, bbox: Sequence[int 
     )
 
 
-_PROP_NOTICE_RE = re.compile(
-    r"(?:PROPRIETARY\s*NOTICE|PROPRIETARY\s+INFORMATION|PERMISSION\s+OF\s+HUTCHINSON"
-    r"|REPRODUCED\s+OR\s+COPIED|SHALL\s+NOT\s+BE\s+COPIED|WITHOUT\s+(?:THE\s+)?(?:WRITTEN\s+)?PERMISSION)",
-    re.I,
-)
+_PROP_NOTICE_RE = CONFIDENTIAL_NOTICE_RE
 
 
 def _collect_proprietary_notice_boxes(tokens: Sequence[dict[str, Any]]) -> list[list[int]]:
@@ -3313,6 +3407,17 @@ def _is_in_sheet_border_zone(
 
 def _map_dimension_type_to_class(parsed_dim: dict[str, Any]) -> str:
     dtype = str(parsed_dim.get("type", "linear")).lower()
+    sub_type = str(parsed_dim.get("sub_type", "")).lower()
+    if sub_type in ("surface_finish", "roughness"):
+        return "surface_finish"
+    if sub_type in ("spherical_diameter", "counterbore", "countersink", "spotface"):
+        return "diameter_dim"
+    if sub_type in ("spherical_radius", "controlled_radius"):
+        return "radius_dim"
+    if sub_type in ("edge_break",):
+        return "chamfer_dim"
+    if sub_type in ("dms_angle", "taper", "slope", "morse_taper", "draft_angle", "sheet_metal_bend"):
+        return "angle_dim"
     mapping = {
         "linear": "linear_dim",
         "depth": "linear_dim",
@@ -3325,6 +3430,68 @@ def _map_dimension_type_to_class(parsed_dim: dict[str, Any]) -> str:
     return mapping.get(dtype, "linear_dim")
 
 
+def _split_fused_callouts(candidates: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Split fused multi-callout PDF tokens (e.g. 'R.38 Ø.4', 'Ø11 R25', 'R.25 R.27', 'N8 38')
+    and clean stray leader-tail prefixes ('-Q 3 THRU' -> 'Ø3 THRU', '-4X 7' -> '4X 7', '6Thru' -> '6 THRU').
+    """
+    _fused_pair_re = re.compile(
+        r"^((?:S?Ø|⌀|ø|∅|SR|CR|R)\s*(?:\d+(?:[.,]\d+)?|[.,]\d+))"
+        r"\s+"
+        r"((?:S?Ø|⌀|ø|∅|SR|CR|R)\s*(?:\d+(?:[.,]\d+)?|[.,]\d+).*)$",
+        re.I,
+    )
+    _dash_fused_re = re.compile(
+        r"^(?:[—–-]\s*)?((?:S?[Ø0R]|⌀|ø|∅|SR|CR)?\s*(?:\d+(?:[.,]\d+)?|[.,]\d+))"
+        r"\s*[—–]+\s*"
+        r"((?:S[Ø0R]|Ø|⌀|ø|∅|SR|CR|R)\s*(?:\d+(?:[.,]\d+)?|[.,]\d+).*)$",
+        re.I,
+    )
+    _glued_n_re = re.compile(r"^(N(?:1[0-2]|[1-9]))\s+(\d+(?:[.,]\d+)?(?:\s*±\s*\d+(?:[.,]\d+)?)?)$", re.I)
+    out: list[dict[str, Any]] = []
+    for c in candidates:
+        txt = str(c.get("text") or "").strip()
+        if not txt:
+            out.append(c)
+            continue
+        # Clean stray leader-tail dash before Q/qty/R/C (e.g. '-Q 3 THRU', '-4X 7', '-10X C 0.5', '-3X R 1.5')
+        cleaned = re.sub(r"^-\s*Q\s*(?=\d|\.\d)", "Ø", txt)
+        cleaned = re.sub(r"^-\s*(?=\d+\s*[xX×]\s)", "", cleaned)
+        cleaned = re.sub(r"^(\d+)(Thru|Through)\b", r"\1 \2", cleaned, flags=re.I)
+        if cleaned != txt:
+            c = dict(c)
+            c["text"] = cleaned
+            txt = cleaned
+        m_n = _glued_n_re.match(txt)
+        if m_n:
+            x, y, w, h = [int(v) for v in c["bbox"][:4]]
+            s1, s2 = m_n.group(1), m_n.group(2)
+            frac = max(0.25, min(0.75, len(s1) / max(1, len(txt))))
+            w1 = max(8, int(round(w * frac)))
+            out.append({**c, "text": s1, "bbox": [x, y, w1, h]})
+            out.append({**c, "text": s2, "bbox": [x + w1, y, max(8, w - w1), h]})
+            continue
+        m_df = _dash_fused_re.match(txt)
+        if m_df:
+            x, y, w, h = [int(v) for v in c["bbox"][:4]]
+            s1, s2 = m_df.group(1).strip(), m_df.group(2).strip()
+            frac = max(0.25, min(0.75, len(s1) / max(1, len(txt))))
+            w1 = max(8, int(round(w * frac)))
+            out.append({**c, "text": s1, "bbox": [x, y, w1, h]})
+            out.append({**c, "text": s2, "bbox": [x + w1, y, max(8, w - w1), h]})
+            continue
+        m_fp = _fused_pair_re.match(txt)
+        if m_fp and not re.search(r"\b(?:PCD|BCD|ON|TO|OVER)\b", txt, re.I):
+            x, y, w, h = [int(v) for v in c["bbox"][:4]]
+            s1, s2 = m_fp.group(1).strip(), m_fp.group(2).strip()
+            frac = max(0.25, min(0.75, len(s1) / max(1, len(txt))))
+            w1 = max(8, int(round(w * frac)))
+            out.append({**c, "text": s1, "bbox": [x, y, w1, h]})
+            out.append({**c, "text": s2, "bbox": [x + w1, y, max(8, w - w1), h]})
+            continue
+        out.append(c)
+    return out
+
+
 def _extract_general_tolerance_from_layout(layout: dict[str, Any] | None) -> tuple[Optional[GeneralToleranceLookup], str]:
     if not layout:
         return None, "mm"
@@ -3333,14 +3500,20 @@ def _extract_general_tolerance_from_layout(layout: dict[str, Any] | None) -> tup
     default_unit = md.get("units") or "mm"
     if default_unit not in ("mm", "in"):
         default_unit = "mm"
-    gen_tol: Optional[GeneralToleranceLookup] = None
+    parts: list[str] = []
     gen_text = md.get("general_tolerance_text")
     if isinstance(gen_text, str) and gen_text.strip():
-        gen_tol = parse_general_tolerance(gen_text)
+        parts.append(gen_text.strip())
     elif isinstance(md.get("general_tolerance"), dict):
         raw_t = md["general_tolerance"].get("raw_text") or ""
         if raw_t:
-            gen_tol = parse_general_tolerance(raw_t)
+            parts.append(str(raw_t).strip())
+    gt_tbl = layout.get("general_tolerance_table")
+    if isinstance(gt_tbl, dict) and str(gt_tbl.get("raw_text") or "").strip():
+        raw_tbl = str(gt_tbl["raw_text"]).strip()
+        if raw_tbl not in "\n".join(parts):
+            parts.append(raw_tbl)
+    gen_tol: Optional[GeneralToleranceLookup] = parse_general_tolerance("\n".join(parts)) if parts else None
     return gen_tol, default_unit
 
 
@@ -3898,8 +4071,10 @@ def detect_items(
     yolo_conf: float = 0.25,
     include_ignored_views: bool = False,
     embedded_images: Sequence[dict[str, Any]] | None = None,
+    vector_segments: Sequence[Sequence[float]] | None = None,
     project_id: str = "default",
     budget: Any = None,
+    preferred_unit: Optional[str] = None,
 ) -> dict[str, Any]:
     """Detect all Stage 3 classes on a 2D drawing using YOLO + rule-based fallback.
 
@@ -3959,6 +4134,8 @@ def detect_items(
             inner_tb_bbox,
             inner_rev_bbox,
             inner_legend_bbox,
+            (layout.get("general_tolerance_table") or {}).get("bbox") if isinstance(layout.get("general_tolerance_table"), dict) else None,
+            *[t.get("bbox") for t in (layout.get("extra_excluded_tables") or []) if isinstance(t, dict)],
         )
         if isinstance(b, (list, tuple)) and len(b) >= 4
     ]
@@ -4005,6 +4182,11 @@ def detect_items(
         return False
 
     gen_tol, default_unit = _extract_general_tolerance_from_layout(layout)
+    _pref_u = str(preferred_unit or "").strip().lower()
+    _explicit_pref_u = _pref_u if _pref_u in ("mm", "in") else None
+    _tb_explicit_u = str((((layout or {}).get("title_block") or {}).get("metadata") or {}).get("units") or "").strip().lower()
+    target_unit = _explicit_pref_u or (_tb_explicit_u if _tb_explicit_u in ("mm", "in") else (default_unit if default_unit in ("mm", "in") else "mm"))
+    _enforce_single_unit = bool(_explicit_pref_u or _tb_explicit_u in ("mm", "in"))
     yolo_raw, yolo_status = run_yolo_detection(
         gray,
         yolo_model=yolo_model,
@@ -4223,7 +4405,22 @@ def detect_items(
         rest_str = re.sub(r"^\s*[=]+\s*(?=\d)", "", rest_str).strip()
         rest_str = re.sub(r"([ØΦ⌀ø∅])[pPdDoO]\s*(?=0?[.,]\d)", "Ø", rest_str)
         rest_str = re.sub(r"(^|\s)[DQ](?=\s*0?[.,]\d)", r"\1Ø", rest_str)
+        try:
+            from inspection.parser import normalize_gdt_frame_text
+
+            rest_str = normalize_gdt_frame_text(rest_str)
+        except Exception:
+            pass
         sym_lead = fcf["symbol_hint"]
+        if vector_segments:
+            try:
+                from inspection.vector_graph import classify_vector_gdt_symbol
+
+                _vec_sym = classify_vector_gdt_symbol([fx, fy, div0, fh], vector_segments)
+                if _vec_sym:
+                    sym_lead = _vec_sym
+            except Exception:
+                pass
         c0_str = " ".join(str(t.get("text", "")).strip() for t in c0_toks if str(t.get("text", "")).strip())
         lead_prefix = c0_str if (c0_str and (c0_str[0] in _GDT_LEAD_CHARS or c0_str.startswith("//"))) else ("" if sym_lead == "?" else sym_lead)
         def _join_fcf(pref: str, body: str) -> str:
@@ -4470,6 +4667,9 @@ def detect_items(
                     items[-1].validation_messages.append("GD&T symbol unverified")
                 continue
         if gdt_fcf is not None:
+            from inspection.parser import normalize_gdt_frame_text
+
+            fcf_text = normalize_gdt_frame_text(fcf_text)
             src_toks = c_rest if c_rest else crop_used_toks
             fcf_conf = min([float(t.get("confidence", 0.85)) for t in src_toks] + [float(gdt_fcf.get("confidence", 0.85))]) if src_toks else float(gdt_fcf.get("confidence", 0.85))
             _enrich_and_append(
@@ -4785,6 +4985,7 @@ def detect_items(
         if lone_num > 35:
             items = [it for it in items if it.id != lone_b.id]
 
+    _datum_ocr_calls = 0
     for db in datum_boxes:
         bx = db["bbox"]
         if any(_bbox_iou_xywh(bx, cb) > 0.35 or _bbox_contains_center(cb, bx, pad=4.0) for cb in claimed_bboxes):
@@ -4793,23 +4994,35 @@ def detect_items(
             continue
         inner = [t for t in tokens if _bbox_contains_center(bx, t["bbox"], pad=3.0)]
         is_digit_confusion = len(inner) == 1 and bool(re.fullmatch(r"[0-9]", str(inner[0].get("text", "")).strip()))
-        if (not inner or is_digit_confusion) and len(tokens) >= 15 and db.get("kind") == "square":
-            # Datum letter inside small square box missed/misread (e.g. '8' for 'B'): read via padded crop-OCR
+        if (not inner or is_digit_confusion) and len(tokens) >= 15 and db.get("kind") == "square" and _datum_ocr_calls < 16:
+            # Datum letter inside small square box missed/misread (e.g. '8' for 'B'): read via fast rec-only first, then padded crop-OCR
             dx0, dy0, dw0, dh0 = [int(v) for v in bx[:4]]
+            if dw0 > 120 or dh0 > 120:
+                continue
             dcrop = gray[max(0, dy0 + 2) : min(gray.shape[0], dy0 + dh0 - 2), max(0, dx0 + 2) : min(gray.shape[1], dx0 + dw0 - 2)]
             if dcrop.size > 0 and min(dcrop.shape[:2]) >= 8 and int(np.sum(dcrop < 175)) >= 5:
+                _datum_ocr_calls += 1
                 try:
-                    from inspection.ingest import _run_rapidocr
+                    from inspection.ingest import _run_rapidocr, _run_rapidocr_rec_only
                     for dc_img in ([dcrop, 255 - dcrop] if float(np.mean(dcrop)) < 155.0 else [dcrop]):
                         dup = cv2.resize(dc_img, None, fx=2.8, fy=2.8, interpolation=cv2.INTER_CUBIC)
                         dpad = cv2.copyMakeBorder(dup, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
-                        d_res = _run_rapidocr(cv2.cvtColor(dpad, cv2.COLOR_GRAY2BGR), page=1)
+                        d_bgr = cv2.cvtColor(dpad, cv2.COLOR_GRAY2BGR)
                         rescued: list[dict[str, Any]] = []
-                        for dt in d_res:
-                            dt_s = str(dt.get("text", "")).strip(" -|[]()")
-                            if _DATUM_SINGLE_LETTER_RE.match(dt_s):
-                                rescued = [{"text": dt_s, "bbox": bx, "confidence": float(dt.get("confidence", 0.85)), "source": "rapidocr_crop"}]
+                        # Fast recognition-only pass skips the slow text detector network on tiny datum boxes
+                        rec_d = _run_rapidocr_rec_only(d_bgr, use_crop_cache=True)
+                        for rtxt_d, rconf_d in (rec_d or []):
+                            dt_s = str(rtxt_d or "").strip(" -|[]()")
+                            if _DATUM_SINGLE_LETTER_RE.match(dt_s) and float(rconf_d or 0.0) >= 0.72:
+                                rescued = [{"text": dt_s, "bbox": bx, "confidence": float(rconf_d), "source": "rapidocr_rec_crop"}]
                                 break
+                        if not rescued:
+                            d_res = _run_rapidocr(d_bgr, page=1)
+                            for dt in d_res:
+                                dt_s = str(dt.get("text", "")).strip(" -|[]()")
+                                if _DATUM_SINGLE_LETTER_RE.match(dt_s):
+                                    rescued = [{"text": dt_s, "bbox": bx, "confidence": float(dt.get("confidence", 0.85)), "source": "rapidocr_crop"}]
+                                    break
                         if rescued:
                             inner = rescued
                             break
@@ -4861,7 +5074,9 @@ def detect_items(
                 if cw_v < 60 or ch_v < 60:
                     continue
                 vcrop_d = cv2.LUT(gray[vy0:vy1, vx0:vx1], _diag_lut)
-                vcrop_up = cv2.resize(vcrop_d, None, fx=_rot_scale, fy=_rot_scale, interpolation=cv2.INTER_CUBIC)
+                # Cap rotated canvas <= 920px so RapidOCR stays fast and hits the disk crop cache
+                eff_scale = min(_rot_scale, max(0.75, 888.0 / max(1.0, math.hypot(cw_v, ch_v))))
+                vcrop_up = cv2.resize(vcrop_d, None, fx=eff_scale, fy=eff_scale, interpolation=cv2.INTER_CUBIC)
                 uh_v, uw_v = vcrop_up.shape[:2]
                 side_d = int(math.hypot(uw_v, uh_v)) + 32
                 for ang in (-45.0, 45.0):
@@ -4884,7 +5099,7 @@ def detect_items(
                             [[rx, ry, 1.0], [rx + rw, ry, 1.0], [rx + rw, ry + rh, 1.0], [rx, ry + rh, 1.0]],
                             dtype=np.float64,
                         )
-                        pts_orig = (corners_r @ M_inv.T) / _rot_scale
+                        pts_orig = (corners_r @ M_inv.T) / eff_scale
                         ox0 = max(vx0, int(round(float(np.min(pts_orig[:, 0])) + vx0)))
                         oy0 = max(vy0, int(round(float(np.min(pts_orig[:, 1])) + vy0)))
                         ox1 = min(vx1, int(round(float(np.max(pts_orig[:, 0])) + vx0)))
@@ -4954,7 +5169,7 @@ def detect_items(
     # ------------------------------------------------------------------
     # Pass 3: Rule-based classification over callouts + tokens
     # ------------------------------------------------------------------
-    candidates = _merge_gdt_and_prefix_callouts(tokens, callouts)
+    candidates = _split_fused_callouts(_merge_gdt_and_prefix_callouts(tokens, callouts))
     # Suppress bare single/short numeric sub-fragments strictly inside a wider candidate on the same baseline
     # (prevents redundant '5' inside '3XR0.25' from leaving '3XR0.25' and '5 +0.18/0' split)
     filtered_cands: list[dict[str, Any]] = []
@@ -5233,6 +5448,9 @@ def detect_items(
                     items[-1].validation_flags.append("gdt_symbol_unverified")
                     items[-1].validation_messages.append("GD&T symbol unverified")
                 continue
+            from inspection.parser import normalize_gdt_frame_text
+
+            text_gdt_cand = normalize_gdt_frame_text(text_gdt_cand)
             _enrich_and_append(
                 cls="gdt_frame",
                 bbox=bbox,
@@ -5243,19 +5461,11 @@ def detect_items(
             )
             continue
 
-        # 3d. Surface finish
+        # 3d. Surface finish (ISO 1302 / ISO 21920 / ASME B46.1 / JIS)
         sf_match = _SURFACE_FINISH_RE.search(text)
         if sf_match:
-            val_m = re.search(r"(\d+(?:[.,]\d+)?)", sf_match.group(0))
-            param_m = re.search(r"(R[aztq]|Sa|Sq|N)", sf_match.group(0), re.I)
-            val_sf = float(val_m.group(1).replace(",", ".")) if val_m else None
-            parsed_sf = {
-                "parameter": param_m.group(1) if param_m else "Ra",
-                "value": val_sf,
-                "roughness_ra": val_sf,
-                "unit": "um",
-                "raw_text": text,
-            }
+            parsed_sf = extract_surface_finish_info(sf_match.group(0))
+            parsed_sf["raw_text"] = text
             _enrich_and_append(
                 cls="surface_finish",
                 bbox=bbox,
@@ -5500,7 +5710,8 @@ def detect_items(
             else:
                 text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)[Qβ](?=\d|[.,]\d)", r"\1Ø", text_out)
             text_out = re.sub(r"^(\d+\s*[xX×]\s*)D(?=\d)", r"\1Ø", text_out)
-            text_out = re.sub(r"^D(?=\d{2,3}(?:[.,]\d+)?(?:\s|$|[±+\-/]))", "Ø", text_out)
+            if not re.match(r"^D\d{1,3}(?:-\d{1,2})?\s+\(?[SLR⌴⌵-]", text_out):
+                text_out = re.sub(r"^D(?=\d{2,3}(?:[.,]\d+)?(?:\s|$|[±+\-/]))", "Ø", text_out)
             text_out = re.sub(r"^((?:\d+\s*[xX×]\s*)?)0(?=[1-9]\d*(?:[.,]\d+)?)", r"\1Ø", text_out)
             if pdim.get("type") == "linear" and not pdim.get("is_thickness") and not re.search(
                 r"^\s*(?:[Ø⌀ø∅ΦφR°]|\d+\s*[xX×]\s*R\s*\d)|\bDIA\b", text, re.I
@@ -5691,20 +5902,30 @@ def detect_items(
             best_parent.bbox = [ux0, uy0, ux1 - ux0, uy1 - uy0]
             claimed_bboxes.append(ov["bbox"])
 
-    # 3g-1. Attach stacked "+upper / lower" tolerance fragments directly right of tolerance-missing nominals (e.g. "31.3" + "+0.1" + "0")
-    _signed_tol_re = re.compile(r"^[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)$")
-    _lower_tol_re = re.compile(r"^(?:[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)|0(?:[.,]0+)?)$")
+    # 3g-1. Attach stacked "+upper / lower" tolerance fragments directly right of tolerance-missing OR
+    # general-tolerance-assumed nominals (e.g. "31.3" + "+0.1" + "0", "2X Ø85,41" + "+0,72" + "+0,37", "2X Ø85" + "+0.035" + "+0,013")
+    _signed_tol_re = re.compile(r"^[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)\s*°?$")
+    _lower_tol_re = re.compile(r"^(?:[+-]\s*(?:\d+(?:[.,]\d+)?|[.,]\d+)|0(?:[.,]0+)?)\s*°?$")
+    _fit_paren_re = re.compile(r"^\(\s*([A-HJ-NP-Za-hj-np-z]{1,2}(?:[3-9]|1[0-8]))\s*\)$")
     balloon_only_boxes = [it.bbox for it in items if it.cls == "balloon"]
+    fit_ref_remove_ids: set[str] = set()
     for it in items:
         if it.in_ignored_view or it.cls in ("balloon", "note", "datum_label", "gdt_frame", "surface_finish"):
             continue
         p_it = it.parsed or {}
-        if p_it.get("nominal") is None or p_it.get("is_reference") or p_it.get("tol_plus") is not None or p_it.get("tol_minus") is not None:
+        if p_it.get("nominal") is None or p_it.get("is_reference"):
+            continue
+        _note_l = str(p_it.get("note") or "").lower()
+        _has_explicit_tol = (
+            (p_it.get("tol_plus") is not None or p_it.get("tol_minus") is not None)
+            and "general tolerance" not in _note_l
+        )
+        if _has_explicit_tol:
             continue
         bx_i, by_i, bw_i, bh_i = [int(v) for v in it.bbox[:4]]
         bcy_i = by_i + bh_i / 2.0
         up_tok = None
-        best_up_dx = 1e9
+        best_up_key: tuple[float, float] = (1e9, 1e9)
         for tk in tokens:
             ts = re.sub(r"(?<=[.,])\s+(?=\d)", "", str(tk.get("text") or "").strip())
             if not _signed_tol_re.fullmatch(ts):
@@ -5715,9 +5936,16 @@ def detect_items(
             tx, ty, tw, th = [int(v) for v in tb[:4]]
             dx = tx - (bx_i + bw_i)
             tcy = ty + th / 2.0
-            if -14 <= dx <= max(32, int(1.4 * bh_i)) and (by_i - bh_i) <= tcy <= (by_i + int(0.82 * bh_i)):
-                if abs(dx) < best_up_dx:
-                    best_up_dx = abs(dx)
+            _dx_min = -48 if (it.cls == "angle_dim" and ts.endswith("°")) else -32
+            if _dx_min <= dx <= max(32, int(1.4 * bh_i)) and (by_i - bh_i) <= tcy <= (by_i + int(0.85 * bh_i)):
+                # Never glue a leading-dot inch tolerance token (e.g. "+.000", "-.007") onto an mm base callout
+                _it_u = str(p_it.get("unit") or default_unit).lower()
+                if _it_u == "mm" and re.match(r"^[+-]\s*\.\d+$", ts):
+                    continue
+                # Prefer the UPPER tolerance in a stacked pair when horizontally aligned (e.g. +0.035 over +0,013)
+                up_key = (float(ty), float(abs(dx)))
+                if up_key < best_up_key:
+                    best_up_key = up_key
                     up_tok = tk
         if up_tok is None:
             continue
@@ -5740,8 +5968,14 @@ def detect_items(
                     low_tok = tk
         if low_tok is not None:
             lw_s = re.sub(r"\s+", "", str(low_tok["text"]).strip()).replace(",", ".")
-            merged_txt = f"{it.text} {up_s}/{lw_s}"
-            low_b = [int(v) for v in low_tok["bbox"][:4]]
+            _it_u_low = str(p_it.get("unit") or default_unit).lower()
+            if _it_u_low == "mm" and re.match(r"^[+-]\s*\.\d+$", lw_s):
+                low_tok = None
+                merged_txt = f"{it.text} {up_s}"
+                low_b = None
+            else:
+                merged_txt = f"{it.text} {up_s}/{lw_s}"
+                low_b = [int(v) for v in low_tok["bbox"][:4]]
         else:
             merged_txt = f"{it.text} {up_s}"
             low_b = None
@@ -5758,6 +5992,26 @@ def detect_items(
             claimed_bboxes.append(list(up_tok["bbox"]))
             if low_tok is not None:
                 claimed_bboxes.append(list(low_tok["bbox"]))
+
+            # Attach adjacent parenthesized ISO 286 fit grade (e.g. "(m6)", "(H7)") on the same row
+            for f_tk in tokens:
+                fm = _fit_paren_re.fullmatch(str(f_tk.get("text") or "").strip())
+                if not fm:
+                    continue
+                fx, fy, fw, fh = [int(v) for v in f_tk["bbox"][:4]]
+                fcy = fy + fh / 2.0
+                if abs(fcy - (ny0 + (ny1 - ny0) / 2.0)) <= max(26, int(0.65 * (ny1 - ny0))) and -10 <= (fx - nx1) <= max(260, int(2.6 * (ny1 - ny0))):
+                    fit_code = fm.group(1)
+                    it.parsed["fit_class"] = fit_code
+                    it.text = f"{it.text} ({fit_code})"
+                    claimed_bboxes.append(list(f_tk["bbox"]))
+                    for ref_it in items:
+                        if ref_it is not it and str(ref_it.text or "").strip().lower() == f"({fit_code.lower()})" and _bbox_iou_xywh(ref_it.bbox, [fx, fy, fw, fh]) > 0.35:
+                            fit_ref_remove_ids.add(ref_it.id)
+                    break
+
+    if fit_ref_remove_ids:
+        items = [it for it in items if it.id not in fit_ref_remove_ids]
 
     # 3g-2. Rescue orphan stacked tolerance callouts whose nominal digit to the left was missed by full-sheet OCR (e.g. "8 +0.03/0")
     gh_img, gw_img = gray.shape[:2]
@@ -5782,9 +6036,23 @@ def detect_items(
             continue
         if any(_bbox_contains_center(cb, tb, pad=6.0) or _bbox_iou_xywh(cb, tb) > 0.15 for cb in claimed_bboxes):
             continue
-        # Must lie inside an active (non-ignored) drawing view
+        # Never steal a digit from an existing primary dimension bbox sitting immediately left of '+tol'
         tx, ty, tw, th = tb
         tcx_t, tcy_t = tx + tw / 2.0, ty + th / 2.0
+        _near_existing_dim = any(
+            ex_i.cls in ("linear_dim", "diameter_dim", "radius_dim", "chamfer_dim", "angle_dim")
+            and not ex_i.in_ignored_view
+            and (
+                _bbox_iou_xywh(ex_i.bbox, tb) > 0.05
+                or (
+                    -36.0 <= (tx - (ex_i.bbox[0] + ex_i.bbox[2])) <= 28.0
+                    and (ex_i.bbox[1] - ex_i.bbox[3]) <= tcy_t <= (ex_i.bbox[1] + ex_i.bbox[3] * 1.1)
+                )
+            )
+            for ex_i in items
+        )
+        if _near_existing_dim:
+            continue
         in_active_view = any(
             not v.get("ignore_for_inspection")
             and len(v.get("bbox") or []) >= 4
@@ -5988,6 +6256,126 @@ def detect_items(
 
     if to_remove_ids:
         items = [it for it in items if it.id not in to_remove_ids]
+
+    # 3f-pre-clean: Strip accidental cross-unit leading-dot inch tolerance glued onto a primary mm item
+    # (e.g. "162 -0,2/+.000" -> "162 -0,2" re-parsed cleanly in mm) AND shrink bbox back to the clean primary token!
+    if default_unit == "mm":
+        for it in items:
+            if it.in_ignored_view or it.cls not in attachable_types:
+                continue
+            txt_c = str(it.text or "").strip()
+            m_xlink = re.match(r"^(.+?\d)\s*/\s*([+-]\.\d{2,})\s*$", txt_c)
+            if m_xlink and not re.match(r"^\s*[Øø⌀R]?\s*\.\d+", txt_c):
+                clean_t = m_xlink.group(1).strip()
+                p_clean = _parse_dimension_with_hole_depth(clean_t, default_unit="mm", general_tolerance=gen_tol)
+                if p_clean is not None and p_clean.get("nominal") is not None:
+                    it.text = clean_t
+                    it.parsed = p_clean
+                    it.validation_flags = [f for f in it.validation_flags if f != "unit_mismatch_with_drawing"]
+                    clean_norm = re.sub(r"\s+", "", clean_t).lower()
+                    for tok_c in tokens:
+                        t_norm = re.sub(r"\s+", "", str(tok_c.get("text") or "")).lower()
+                        if t_norm == clean_norm and _bbox_iou_xywh(it.bbox, tok_c["bbox"]) > 0.25:
+                            it.bbox = [int(v) for v in tok_c["bbox"][:4]]
+                            break
+
+    # 3f-pre+: Fold broken/OCR-damaged secondary-unit fragments sitting in dual proximity to a primary item
+    # (e.g. ". 039 +.039/-.019" under "2X R1", "3465 +.0013" & "0+.0006" under "2X Ø85", ". 007" under "161 -0,2")
+    # so dual-dimensioned drawings NEVER emit both mm and inches as separate balloons.
+    _pri_base_u = default_unit if default_unit in ("mm", "in") else "mm"
+    _opp_base_u = "in" if _pri_base_u == "mm" else "mm"
+
+    def _is_broken_dual_fragment(sec_it: DetectedItem, pri_it: DetectedItem) -> bool:
+        s_txt = str(sec_it.text or "").strip()
+        s_p = sec_it.parsed or {}
+        s_u = str(s_p.get("unit") or "").lower()
+        p_p = pri_it.parsed or {}
+        p_val = p_p.get("value") if pri_it.cls == "gdt_frame" else p_p.get("nominal")
+        if _pri_base_u == "mm":
+            if re.match(r"^\s*(?:[Øø⌀R])?\s*\.\s*\d+", s_txt):
+                return True
+            if re.search(r"[+-]\s*\.\d{2,}", s_txt):
+                return True
+            if s_u == "in":
+                return True
+            # Truncated fractional inch suffix (e.g. '3465' from '3.3465' for 85 mm)
+            if p_val is not None and re.fullmatch(r"\d{3,4}(?:\s*[+-]\s*\.?\d+)?", s_txt):
+                digs = re.match(r"(\d{3,4})", s_txt).group(1)
+                in_str = f"{float(p_val) / 25.4:.4f}"
+                if in_str.endswith(digs):
+                    return True
+        else:
+            if s_u == "mm":
+                return True
+        return False
+
+    frag_remove_ids: set[str] = set()
+    for sec in items:
+        if sec.id in frag_remove_ids or sec.in_ignored_view or sec.cls != "linear_dim":
+            continue
+        sec_p = sec.parsed or {}
+        if sec_p.get("is_reference") or int(sec_p.get("qty") or 1) != 1:
+            continue
+        sx, sy, sw, sh = [float(v) for v in sec.bbox[:4]]
+        scy = sy + sh / 2.0
+        best_parent_d: Optional[DetectedItem] = None
+        best_prox_d = float("inf")
+        for pri in items:
+            if pri.id == sec.id or pri.id in frag_remove_ids or pri.in_ignored_view:
+                continue
+            if pri.cls not in attachable_types:
+                continue
+            pri_p = pri.parsed or {}
+            pri_u = str(pri_p.get("unit") or _pri_base_u).lower()
+            if pri_u != _pri_base_u:
+                continue
+            # Also allow slightly wider vertical window when a broken dual tol sits 2 lines below a primary callout
+            px, py, pw, ph = [float(v) for v in pri.bbox[:4]]
+            pcy = py + ph / 2.0
+            if scy < pcy - 0.10 * ph:
+                continue
+            ok_prox, p_sc = _is_dual_proximity(pri.bbox, sec.bbox)
+            v_gap_ext = sy - (py + ph)
+            h_ov_ext = min(px + pw, sx + sw) - max(px, sx)
+            ext_stacked = (
+                -8.0 <= v_gap_ext <= max(95.0, 2.8 * max(ph, sh))
+                and (h_ov_ext >= -25.0 or abs((px + pw / 2.0) - (sx + sw / 2.0)) <= max(160.0, 1.3 * max(pw, sw)))
+            )
+            if not (ok_prox or ext_stacked):
+                continue
+            if not _is_broken_dual_fragment(sec, pri):
+                continue
+            if pri.alt_value is not None and not re.search(r"[+-]\s*\.\d{2,}|^\s*\.\s*\d+", str(sec.text or "")):
+                continue
+            sc_eff = p_sc if ok_prox else (max(0.0, v_gap_ext) + 0.5 * abs((px + pw / 2.0) - (sx + sw / 2.0)) + 20.0)
+            if sc_eff < best_prox_d:
+                best_prox_d = sc_eff
+                best_parent_d = pri
+        if best_parent_d is not None:
+            if best_parent_d.alt_value is None and sec_p.get("nominal") is not None and float(sec_p["nominal"]) > 0:
+                p_nom_b = best_parent_d.parsed.get("value") if best_parent_d.cls == "gdt_frame" else best_parent_d.parsed.get("nominal")
+                if p_nom_b is not None:
+                    ok_cv, _ = check_dual_unit_match(
+                        float(p_nom_b),
+                        _pri_base_u,
+                        int(best_parent_d.parsed.get("decimals", 1)),
+                        float(sec_p["nominal"]),
+                        _opp_base_u,
+                        int(sec_p.get("decimals", 2)),
+                    )
+                    if ok_cv:
+                        _apply_dual_to_item(
+                            best_parent_d,
+                            float(sec_p["nominal"]),
+                            _opp_base_u,
+                            int(sec_p.get("decimals", 2)),
+                            bracket_damaged=True,
+                            dual_bbox=sec.bbox,
+                        )
+            claimed_bboxes.append(list(sec.bbox))
+            frag_remove_ids.add(sec.id)
+    if frag_remove_ids:
+        items = [it for it in items if it.id not in frag_remove_ids]
 
     dual_clusters = _cluster_dual_candidates(dual_raw_candidates)
     for dc in dual_clusters:
@@ -6194,14 +6582,28 @@ def detect_items(
                     best_col = grp_pb
             col_pills = best_col
             col_pills.sort(key=lambda pb: pb.bbox[1])
-            # Split into contiguous vertical sub-columns across large gaps (> 6.5*ph or 180px) so view balloons
-            # aligned above a notes header (e.g. 20/20B/20A above 'UNLESS OTHERWISE SPECIFIED:') stay out of notes!
+            # Split across a large vertical gap ONLY when a notes-section header (e.g. 'NOTES:' or
+            # 'UNLESS OTHERWISE SPECIFIED:') sits inside the gap, OR when the gap exceeds 380px.
+            # This keeps multi-line notes (like a tall durability-test note between 30 and 31) intact
+            # while still excluding view balloons (like 20/20B/20A) sitting above the notes header.
             med_ph = float(np.median([pb.bbox[3] for pb in col_pills]))
             split_gap = max(180.0, 6.5 * med_ph)
             sub_cols: list[list[DetectedItem]] = [[col_pills[0]]]
             for pb_c in col_pills[1:]:
-                if (pb_c.bbox[1] - (sub_cols[-1][-1].bbox[1] + sub_cols[-1][-1].bbox[3])) > split_gap:
-                    sub_cols.append([pb_c])
+                prev_bot_c = sub_cols[-1][-1].bbox[1] + sub_cols[-1][-1].bbox[3]
+                vgap_c = pb_c.bbox[1] - prev_bot_c
+                if vgap_c > split_gap:
+                    gap_hdr_txt = " ".join(
+                        str(tk.get("text") or "").strip()
+                        for tk in tokens
+                        if (rx - 10) <= (tk["bbox"][0] + tk["bbox"][2] / 2.0) <= (rx + rw + 20)
+                        and (prev_bot_c - 6) <= (tk["bbox"][1] + tk["bbox"][3] / 2.0) <= (pb_c.bbox[1] + 6)
+                    )
+                    has_notes_hdr = bool(re.search(r"(?:UNLESS\s+OTHERWISE\s+SPECIFIED|\bGENERAL\s+NOTES\b|\bNOTES\s*:)", gap_hdr_txt, re.I))
+                    if has_notes_hdr or vgap_c > max(380.0, 14.0 * med_ph):
+                        sub_cols.append([pb_c])
+                    else:
+                        sub_cols[-1].append(pb_c)
                 else:
                     sub_cols[-1].append(pb_c)
             if len(sub_cols) > 1:
@@ -6451,7 +6853,7 @@ def detect_items(
                 ):
                     continue
                 has_desc = any(t["bbox"][0] <= ptx + 0.45 * ptw and sum(ch.isalpha() for ch in str(t.get("text") or "")) >= 4 for t in row_t)
-                has_cols = bool(re.search(r"\b(?:EN\d+\w*|SAE|ANSI|SS\d*|0\.\d+)\b", row_txt, re.I))
+                has_cols = bool(BOM_MATERIAL_TOKEN_RE.search(row_txt))
                 if not has_desc or not has_cols:
                     rcrop = gray[max(0, ry0 + 2) : min(gray.shape[0], ry1 - 2), max(0, ptx + 3) : min(gray.shape[1], ptx + int(0.66 * ptw))]
                     if rcrop.size > 0 and rcrop.shape[0] >= 12 and rcrop.shape[1] >= 40 and int(np.sum(rcrop < 190)) >= 20:
@@ -6826,6 +7228,69 @@ def detect_items(
 
     if items_to_remove_4b:
         items = [it for it in items if it.id not in items_to_remove_4b]
+
+    # Remove bare numeric linear_dim duplicates completely contained inside an 'UNLESS OTHERWISE SPECIFIED'
+    # general finish/radius note (e.g. '3.2' duplicated inside '3.2 UNLESS OTHERWISE SPECIFIED').
+    _uos_notes = [
+        nt_u for nt_u in items
+        if nt_u.cls == "note" and re.search(r"UNLESS\s+OTHERWISE\s+SPECIFIED", str(nt_u.text or ""), re.I)
+    ]
+    if _uos_notes:
+        items = [
+            it_u for it_u in items
+            if not (
+                it_u.cls == "linear_dim"
+                and re.fullmatch(r"\d+(?:[.,]\d+)?", str(it_u.text or "").strip())
+                and any(_bbox_contains_center(nt_u.bbox, it_u.bbox, pad=4.0) for nt_u in _uos_notes)
+            )
+        ]
+
+    # Pass 4c-2: Suppress bare note-index numbers (e.g. "3.") inside NOTES block AND
+    # general default surface roughness (e.g. "Ra 6.3") directly right of "UNLESS OTHERWISE SPECIFIED, SURFACE ROUGHNESS:"
+    _notes_area_obj = layout.get("notes_area") or {}
+    _notes_box_4c = _notes_area_obj.get("bbox")
+    _numbered_notes_4c = _notes_area_obj.get("numbered_notes") or []
+    _uos_rough_lines = [
+        t["bbox"] for t in tokens
+        if re.search(r"UNLESS\s+OTHERWISE\s+SPECIFIED", str(t.get("text") or ""), re.I)
+        and re.search(r"(?:SURFACE\s+ROUGHNESS|ROUGHNESS|FINISH)", str(t.get("text") or ""), re.I)
+        and isinstance(t.get("bbox"), (list, tuple)) and len(t["bbox"]) >= 4
+    ]
+    if _notes_box_4c or _uos_rough_lines or _numbered_notes_4c:
+        _kept_4c: list[DetectedItem] = []
+        for it_n in items:
+            if it_n.in_ignored_view:
+                _kept_4c.append(it_n)
+                continue
+            ibx, iby, ibw, ibh = [float(v) for v in it_n.bbox[:4]]
+            icx, icy = ibx + ibw / 2.0, iby + ibh / 2.0
+            it_txt_n = str(it_n.text or "").strip()
+            # 1) Bare note index digit ("1".."99") inside notes box or immediately left of a numbered note line
+            if it_n.cls == "linear_dim" and re.fullmatch(r"\d{1,2}\.?", it_txt_n):
+                in_notes_box = bool(
+                    _notes_box_4c and len(_notes_box_4c) >= 4
+                    and (_notes_box_4c[0] - 12) <= icx <= (_notes_box_4c[0] + _notes_box_4c[2] + 12)
+                    and (_notes_box_4c[1] - 12) <= icy <= (_notes_box_4c[1] + _notes_box_4c[3] + 12)
+                )
+                left_of_note = any(
+                    len(nn.get("bbox") or []) >= 4
+                    and abs(icy - (nn["bbox"][1] + nn["bbox"][3] / 2.0)) <= max(24.0, float(nn["bbox"][3]) * 0.9)
+                    and -10.0 <= (nn["bbox"][0] - (ibx + ibw)) <= 120.0
+                    for nn in _numbered_notes_4c
+                )
+                if in_notes_box or left_of_note:
+                    continue
+            # 2) Global default surface finish directly right of "UNLESS OTHERWISE SPECIFIED, SURFACE ROUGHNESS:"
+            if it_n.cls == "surface_finish" and _uos_rough_lines:
+                is_uos_sf = any(
+                    abs(icy - (nb[1] + nb[3] / 2.0)) <= max(36.0, float(nb[3]) * 1.1)
+                    and -20.0 <= (ibx - (nb[0] + nb[2])) <= 180.0
+                    for nb in _uos_rough_lines
+                )
+                if is_uos_sf:
+                    continue
+            _kept_4c.append(it_n)
+        items = _kept_4c
 
     # Pass 4d: Rescue diagonal (±45°) or vertical (±90°) callouts next to otherwise unlinked existing balloons
     _notes_bx = (layout.get("notes_area") or {}).get("bbox")
@@ -7250,24 +7715,17 @@ def detect_items(
                             if dup_nom_nearby:
                                 continue
                         sf_snap = _SURFACE_FINISH_RE.search(stxt)
-                        m_root_snap = re.fullmatch(r"(?:Ra|Rz|Rt|Rq)?\s*(\d+(?:[.,]\d+)?)\s*[√✓]", stxt, re.I)
+                        m_root_snap = re.fullmatch(r"(?:Rmax|Rsm|Ra|Rz|Rt|Rq|RMS|AA)?\s*(\d+(?:[.,]\d+)?)\s*(?:µm|um|µin|uin)?\s*[√✓]", stxt, re.I)
                         if sf_snap or m_root_snap:
-                            val_m_s = re.search(r"(\d+(?:[.,]\d+)?)", sf_snap.group(0) if sf_snap else stxt)
-                            param_m_s = re.search(r"(R[aztq]|Sa|Sq|N)", stxt, re.I)
-                            val_sf_s = float(val_m_s.group(1).replace(",", ".")) if val_m_s else None
+                            parsed_sf_s = extract_surface_finish_info(sf_snap.group(0) if sf_snap else stxt)
+                            parsed_sf_s["raw_text"] = stxt
                             _enrich_and_append(
                                 cls="surface_finish",
                                 bbox=sb,
                                 text=stxt,
                                 conf=float(sc.get("confidence", 0.75)),
                                 source="vlm_hint_snap",
-                                parsed={
-                                    "parameter": param_m_s.group(1) if param_m_s else "Ra",
-                                    "value": val_sf_s,
-                                    "roughness_ra": val_sf_s,
-                                    "unit": "um",
-                                    "raw_text": stxt,
-                                },
+                                parsed=parsed_sf_s,
                             )
                         else:
                             p_snap = _parse_dimension_with_hole_depth(stxt, default_unit=default_unit, general_tolerance=gen_tol)
@@ -7285,6 +7743,40 @@ def detect_items(
                             items[-1].parsed["ai_provenance"] = sc.get("provenance")
         except Exception as exc:
             logger.debug("Hint-and-snap view sweep skipped: %s", exc)
+
+    # Enforce single-unit output (only 'mm' or only 'in' based on user preferred_unit or explicit title-block unit)
+    _CONVERTIBLE_CLS = {"linear_dim", "diameter_dim", "radius_dim", "chamfer_dim", "gdt_frame"}
+    _unit_scale = {"mm": 1.0, "cm": 10.0, "in": 25.4}
+    _round_dp = 3 if target_unit == "mm" else 4
+    for it in (items if _enforce_single_unit else ()):
+        if it.cls not in _CONVERTIBLE_CLS:
+            continue
+        p = it.parsed
+        if not isinstance(p, dict):
+            continue
+        cur_u = str(p.get("unit") or default_unit).strip().lower()
+        if cur_u not in _unit_scale or cur_u == target_unit:
+            continue
+        # Leave explicit thread designations, hardness, and Morse tapers in their native standard unit
+        if str(p.get("type") or "").lower() == "thread" or str(p.get("sub_type") or "").lower() in ("hardness", "morse_taper"):
+            continue
+        factor = _unit_scale[cur_u] / _unit_scale[target_unit]
+        if p.get("alt_value") is None:
+            orig_val = p.get("value") if it.cls == "gdt_frame" else p.get("nominal")
+            if orig_val is not None:
+                p["alt_value"] = round(float(orig_val), 4)
+                p["alt_unit"] = cur_u
+                it.alt_value = p["alt_value"]
+                it.alt_unit = cur_u
+        for num_k in ("nominal", "tol_plus", "tol_minus", "min", "max", "depth", "value"):
+            if p.get(num_k) is not None:
+                try:
+                    p[num_k] = round(float(p[num_k]) * factor, _round_dp)
+                except (TypeError, ValueError):
+                    pass
+        p["unit"] = target_unit
+        if it.validation_flags:
+            it.validation_flags = [f for f in it.validation_flags if f != "unit_mismatch_with_drawing"]
 
     active_items: list[dict[str, Any]] = []
     ignored_items: list[dict[str, Any]] = []
@@ -7312,6 +7804,7 @@ def detect_items(
         "yolo_status": yolo_status,
         "counts_by_class": counts,
         "completeness": completeness,
+        "preferred_unit": target_unit,
     }
 
 

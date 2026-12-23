@@ -144,8 +144,9 @@ def _contains_gdt_symbol(text: str) -> bool:
     t = str(text or "")
     if any(ch in _GDT_UNICODE for ch in t):
         return True
-    tu = t.upper()
-    return ("RA " in tu or "RZ " in tu or tu.startswith("RA") or tu.startswith("RZ"))
+    from inspection.drawing_patterns import SURFACE_FINISH_RE
+
+    return bool(SURFACE_FINISH_RE.search(t))
 
 
 def render_text_overlay_png(

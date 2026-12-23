@@ -136,7 +136,68 @@ def format_callout_overlay_label(item: dict[str, Any]) -> str:
     if cls in ("linear_dim", "diameter_dim", "radius_dim", "angle_dim"):
         qty = int(p.get("qty") or 1)
         qty_str = f"{qty}x " if qty > 1 else ""
-        sym = "Ø" if cls == "diameter_dim" else ("R" if cls == "radius_dim" else "")
+        sub_type = str(p.get("sub_type") or "").lower()
+        p_type = str(p.get("type") or "").lower()
+        unit_lbl = str(p.get("unit") or "")
+        # Preserve thread designations, hardness, weld, standard DIN/ISO, sheet metal, and fit grades verbatim
+        if p_type == "thread" and p.get("thread_designation"):
+            dep = p.get("depth")
+            dep_str = f" ↓{float(dep):g}" if dep is not None else (" THRU" if p.get("thru") else "")
+            return f"{b_prefix}{cls_badge}{qty_str}{p['thread_designation']}{dep_str}".strip()
+        if sub_type == "hardness":
+            lo_h, hi_h = p.get("min"), p.get("max")
+            if lo_h is not None and hi_h is not None and float(lo_h) < float(hi_h):
+                return f"{b_prefix}{cls_badge}{float(lo_h):g}-{float(hi_h):g} {unit_lbl}".strip()
+            return f"{b_prefix}{cls_badge}{float(p.get('nominal') or 0):g} {unit_lbl}".strip()
+        if sub_type == "weld":
+            pfx = str(p.get("prefix_tag") or "a")
+            nom_w = p.get("nominal")
+            return f"{b_prefix}{cls_badge}weld {pfx}{float(nom_w):g}".strip() if nom_w is not None else f"{b_prefix}{cls_badge}{raw_txt}".strip()
+        if sub_type == "sheet_metal_bend":
+            pfx = str(p.get("prefix_tag") or "BEND")
+            ang = p.get("nominal")
+            brad = p.get("bend_radius")
+            rad_s = f" R{float(brad):g}" if brad is not None else ""
+            return f"{b_prefix}{cls_badge}{pfx} {float(ang):g}°{rad_s}".strip() if ang is not None else f"{b_prefix}{cls_badge}{raw_txt}".strip()
+        if sub_type in ("taper", "slope") and p.get("ratio"):
+            return f"{b_prefix}{cls_badge}{sub_type.upper()} {p['ratio']}".strip()
+        if sub_type == "morse_taper" and p.get("nominal") is not None:
+            return f"{b_prefix}{cls_badge}MT{int(float(p['nominal']))}".strip()
+        if sub_type in ("counterbore", "countersink", "spotface"):
+            tag_lbl = "CBORE" if sub_type == "counterbore" else ("CSK" if sub_type == "countersink" else "SF")
+            nom_cb = p.get("nominal")
+            dep_cb = p.get("depth")
+            ang_cb = p.get("chamfer_angle")
+            body_cb = f"{tag_lbl} Ø{float(nom_cb):g}" if nom_cb is not None else raw_txt
+            if ang_cb is not None:
+                body_cb += f" x {float(ang_cb):g}°"
+            if dep_cb is not None:
+                body_cb += f" ↓{float(dep_cb):g}"
+            return f"{b_prefix}{cls_badge}{qty_str}{body_cb}".strip()
+        if sub_type in ("slot", "keyway", "groove", "undercut", "knurl", "case_depth"):
+            tag_m = str(p.get("prefix_tag") or sub_type.upper().replace("_", " "))
+            nom_m = p.get("nominal")
+            dep_m = p.get("depth")
+            extra_m = f" x {float(dep_m):g}" if dep_m is not None else ""
+            if p.get("min") is not None and p.get("max") is not None and float(p["min"]) < float(p["max"]):
+                return f"{b_prefix}{cls_badge}{qty_str}{tag_m} {float(p['min']):g}-{float(p['max']):g} {unit_lbl}".strip()
+            return f"{b_prefix}{cls_badge}{qty_str}{tag_m} {float(nom_m):g}{extra_m}".strip() if nom_m is not None else f"{b_prefix}{cls_badge}{raw_txt}".strip()
+        if sub_type == "generic_callout" and p.get("prefix_tag"):
+            sym = f"{p['prefix_tag']} "
+        elif sub_type == "spherical_diameter":
+            sym = "SØ"
+        elif sub_type == "spherical_radius":
+            sym = "SR"
+        elif sub_type == "controlled_radius":
+            sym = "CR"
+        elif sub_type == "square":
+            sym = "□"
+        elif sub_type == "arc_length":
+            sym = "⌒"
+        elif sub_type == "chord_length":
+            sym = "CHORD "
+        else:
+            sym = "Ø" if cls == "diameter_dim" else ("R" if cls == "radius_dim" else "")
         deg = "°" if cls == "angle_dim" else ""
         nom = p.get("nominal")
         if nom is None:
@@ -160,9 +221,11 @@ def format_callout_overlay_label(item: dict[str, Any]) -> str:
                 tol_str = f" {tp_s}/{tm_s}{deg}"
             if lo < hi:
                 range_str = f" ({lo:g}-{hi:g})"
+        fit_str = f" {p['fit_class']}" if p.get("fit_class") else ""
+        af_str = " A/F" if sub_type == "across_flats" else ""
         dep = p.get("depth")
         dep_str = f" ↓{float(dep):g}" if dep is not None else ""
-        return f"{b_prefix}{cls_badge}{qty_str}{sym}{nom_f:g}{deg}{tol_str}{range_str}{dep_str}".strip()
+        return f"{b_prefix}{cls_badge}{qty_str}{sym}{nom_f:g}{deg}{fit_str}{af_str}{tol_str}{range_str}{dep_str}".strip()
 
     if cls == "surface_finish":
         param = str(p.get("parameter") or "Ra")
@@ -259,14 +322,18 @@ def _check_very_tight(parsed: dict[str, Any], is_angle: bool) -> Optional[str]:
 
 
 def _balloon_base_int(bnum: Any) -> Optional[int]:
-    """Extract leading base integer from a balloon label (e.g. 21, '21-1', '3A')."""
+    """Extract leading base integer from a balloon label (e.g. 21, '21-1', '21.2', '3A', '#7', '(12)', '①')."""
     if bnum is None:
         return None
-    m = re.match(r"^(\d+)", str(bnum).strip())
+    from inspection.drawing_patterns import format_balloon_id
+
+    norm_b = format_balloon_id(str(bnum).strip())
+    src_s = str(norm_b) if norm_b is not None else str(bnum).strip()
+    m = re.match(r"^(\d+)", src_s)
     if not m:
         return None
     val = int(m.group(1))
-    return val if 1 <= val <= 500 else None
+    return val if 1 <= val <= 999 else None
 
 
 def validate_items(
@@ -459,9 +526,11 @@ def validate_items(
             if vmin is not None and vmax is not None and float(vmin) >= float(vmax):
                 _add_flag("invalid_limits", f"Invalid tolerance limits: min ({vmin}) >= max ({vmax})")
 
-            # 3b. Hard plausibility check (e.g. tolerance band > nominal)
+            # 3b. Hard plausibility check (e.g. tolerance band > nominal) — clear stale previous band messages first
             from inspection.ai_assist import check_hard_plausibility
 
+            msgs = [m for m in msgs if not str(m).startswith("Plausibility failure: total tolerance band")]
+            flags = [f for f in flags if f != "tolerance_exceeds_nominal"]
             for p_code, p_msg in check_hard_plausibility(parsed, cls):
                 _add_flag(p_code, p_msg)
 
@@ -471,8 +540,10 @@ def validate_items(
                 _add_flag("very_tight", tight_msg)
 
             # 4a. Zero-guess unit/angle-confusion guards (catches '2X 7.0"' -> inches in a metric drawing!)
+            # Do NOT flag explicit imperial fractional/feet-inches callouts (e.g. '3/4"', '2\'-6 1/2"').
             it_unit = str(parsed.get("unit") or "").strip().lower()
-            if cls == "linear_dim" and re.search(r'\d\s*["″]\s*$', raw_item_txt) and _drawing_unit_global == "mm":
+            is_explicit_imperial_frac = str(parsed.get("sub_type") or "").lower() in ("fractional_inch", "feet_inches")
+            if cls == "linear_dim" and not is_explicit_imperial_frac and re.search(r'\d\s*["″]\s*$', raw_item_txt) and _drawing_unit_global == "mm":
                 _add_flag(
                     "angle_quote_confusion",
                     f"Callout '{raw_item_txt}' ends with '\"' (possible OCR misread of '°' degree symbol inside mm drawing)",
@@ -1624,7 +1695,7 @@ def _extract_general_tolerance_lookup(layout: dict[str, Any] | None, tokens: lis
                     gt.place_tolerances[int(m.group(1))] = pv
             except ValueError:
                 pass
-        am = re.search(r"\bANGLES?\s*[±\+\-:=#]+\s*(\d+(?:\.\d+)?|\.\d+)", combined_tb, re.IGNORECASE)
+        am = re.search(r"\b(?:ANGLES?|ANGULAR|WINKEL)\b\s*[±\+\-:=#]+\s*(\d+(?:\.\d+)?|\.\d+)", combined_tb, re.IGNORECASE)
         if am:
             try:
                 av = float(am.group(1))
@@ -1632,6 +1703,12 @@ def _extract_general_tolerance_lookup(layout: dict[str, Any] | None, tokens: lis
                     gt.angular_tolerance = av
             except ValueError:
                 pass
+        if gt.angular_tolerance is None:
+            parsed_gt_fb = parse_general_tolerance(combined_tb)
+            if parsed_gt_fb.iso_class and parsed_gt_fb.angular_tolerance is not None:
+                gt.angular_tolerance = parsed_gt_fb.angular_tolerance
+                gt.iso_class = gt.iso_class or parsed_gt_fb.iso_class
+                gt.standard = gt.standard or parsed_gt_fb.standard
         if gt.place_tolerances or gt.angular_tolerance is not None:
             return gt
     return None
@@ -1749,26 +1826,26 @@ def verify_and_recover_results(
         if any(s in tx_raw for s in ("±", "+", "/", '"')):
             return None
         if allow_prefix:
-            m_lim = re.fullmatch(r"(?:(\d+)\s*[xX×]\s*)?([Øø⌀R])?\s*(\d+\.\d+|\d+)\s*(°)?\s*", tx_raw)
+            m_lim = re.fullmatch(r"(?:(\d+)\s*[xX×]\s*)?(SØ|SR|CR|□|⌒|[Øø⌀R])?\s*(\d+[.,]\d+|\d+)\s*(°)?\s*", tx_raw, re.I)
             if not m_lim:
                 return None
             qty_x = int(m_lim.group(1) or 1)
             sym_x = str(m_lim.group(2) or "")
             if sym_x in ("ø", "⌀"):
                 sym_x = "Ø"
-            val_s = m_lim.group(3)
+            val_s = m_lim.group(3).replace(",", ".")
             is_deg_x = bool(m_lim.group(4)) or item_x.get("cls") == "angle_dim"
         else:
             if any(s in tx_raw for s in ("x", "X", "×")):
                 return None
-            m_lim = re.fullmatch(r"([Øø⌀R])?\s*(\d+\.\d+|\d+)\s*(°)?\s*", tx_raw)
+            m_lim = re.fullmatch(r"(SØ|SR|CR|□|⌒|[Øø⌀R])?\s*(\d+[.,]\d+|\d+)\s*(°)?\s*", tx_raw, re.I)
             if not m_lim:
                 return None
             qty_x = 1
             sym_x = str(m_lim.group(1) or "")
             if sym_x in ("ø", "⌀"):
                 sym_x = "Ø"
-            val_s = m_lim.group(2)
+            val_s = m_lim.group(2).replace(",", ".")
             is_deg_x = bool(m_lim.group(3)) or item_x.get("cls") == "angle_dim"
         try:
             v_f = float(val_s)
@@ -1803,8 +1880,18 @@ def verify_and_recover_results(
                 continue
             if top_deg != bot_deg:
                 continue
+            # Never merge two items that already belong to DIFFERENT existing balloons (e.g. #18 '0.46' vs #19 'R0.5')
+            _tb_num = top.get("balloon_number")
+            _bb_num = bot.get("balloon_number")
+            if _tb_num is not None and _bb_num is not None and str(_tb_num).strip() != str(_bb_num).strip():
+                continue
+            # Never merge a radius ('R') with a non-radius linear dimension (e.g. '0.46' + 'R0.5' != 'R0.46-0.5')
+            top_is_rad = (top_sym == "R" or top.get("cls") == "radius_dim")
+            bot_is_rad = (bot_sym == "R" or bot.get("cls") == "radius_dim")
+            if top_is_rad != bot_is_rad:
+                continue
             # Small radii (e.g. R0.75/0.25, R0.50/0.20, R1.75/1.25) and angles (41/39, 21/19, 25/15) legitimately exceed 15% spread
-            is_rad_pair = (top_sym == "R" or bot_sym == "R" or top.get("cls") == "radius_dim" or bot.get("cls") == "radius_dim")
+            is_rad_pair = top_is_rad and bot_is_rad
             max_rel_diff = 0.72 if is_rad_pair else (0.45 if top_deg else 0.15)
             if abs(vt - vb) > max_rel_diff * max(vt, vb):
                 continue
@@ -2150,7 +2237,7 @@ def verify_and_recover_results(
                 }
                 clarity_bad = bool(image_clarity and image_clarity.get("is_clear") is False)
                 gh_d, gw_d = int(gray.shape[0]), int(gray.shape[1])
-                _bare_pill_re = re.compile(r"^\d{1,2}(?:-\d{1,2})?$")
+                _bare_pill_re = re.compile(r"^\d{1,3}(?:[\-./]\d{1,2}|[A-HJ-NP-Za-hj-np-z])?$")
 
                 def _needs_vlm_crop(c_item: dict[str, Any]) -> bool:
                     txt_c = str(c_item.get("text") or "").strip()

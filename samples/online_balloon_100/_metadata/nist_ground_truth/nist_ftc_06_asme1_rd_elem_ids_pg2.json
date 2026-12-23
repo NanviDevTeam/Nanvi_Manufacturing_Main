@@ -1,0 +1,23 @@
+{
+  "src": "https://datasets-server.huggingface.co/cached-assets/CLARKBENHAM/nist-gdt-pmi-vlm-benchmark/--/5d38ab3f4d2565bf19be23747c3352602df732f2/--/default/validation/25/image/image.jpg?Expires=1797940784&Signature=kycmtU5Gd71z~9jzVJwfdWMRAJhME6p6SLxZuCc4f6KdvizfElIwixOmloEeja7ek0lmOrxljjozG47mS7YYB1bCIev4-1kcAVirUXNtKVWyJGlAzoywLa7LChyG8934HTjoc4g1v8Cbeqw70lgmfA3cmpnoyatvntpPUTDZzaP6l~zUwvCVGogxuxgHTtMGZSJ4Y7AUTvclD-EDc5EyucgFI4UbtuVk-CUBJLcnjw96dX8mIV3teIDPwm0lrp39onlFcT-2qCOErGK9C4Em-yx7Lo-JlAALeQPttLdrGrZmpPrEWhB1W06~JM3hmdQeB8IQAdll8OjUcAqhT~Tp6g__&Key-Pair-Id=K3C0L9WB6U5DUC",
+  "assembly": "FTC-06",
+  "assembly_id": 6,
+  "page_id": 2,
+  "source_url": "https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0",
+  "standard_edition": "ASME Y14.5M-1994; ASME Y14.41-2003",
+  "page_answer_choices": [
+    "12.00 \u00b1.01",
+    "2X 1.00 : 3.00 \u2332",
+    "Datum Feature Symbol B",
+    "Datum Feature Symbol C",
+    "Datum Feature Symbol E",
+    "Flatness .01",
+    "Perpendicularity .012|A",
+    "Perpendicularity .012|A|B",
+    "Profile Surface .02|A|B|C",
+    "Profile Surface .04|A|B|C",
+    "Profile Surface .05|D|B|C\nProfile Surface .01|D",
+    "\u23331.00 : 2.00"
+  ],
+  "n_page_elements": 13
+}

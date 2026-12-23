@@ -1,0 +1,16 @@
+{
+  "src": "https://datasets-server.huggingface.co/cached-assets/CLARKBENHAM/nist-gdt-pmi-vlm-benchmark/--/5d38ab3f4d2565bf19be23747c3352602df732f2/--/default/validation/99/image/image.jpg?Expires=1797940785&Signature=qFpASVmERwvLzPQMBq23nhZpxUdHoa8yuidmXTUjun2aCV3mGvYikfHaUKyGa5Wxh07Btkk5lwn419SEDy1WD7xhP7QTERoCal7F3rV-YTaMFmOwu6o8r7yrJySIphHr7gQ4Kkd87alvz3mlhUiwJGUHG6u6v37inOJXnVqAQSevNZnJT3hFG0fvBVqpZAveqgKlf6CoWi1zzn3qnwF5FtgblyrViN~3Hi5tEGxMdnX3Es9W5rq~CcpEWnW0A5fLJQRkdBQ5v~2e30jmYTxiPa2~BUAXgotu3C6zI3s9QRAmeKyDSnoYGRIaRoX3HVUH3dPlRi1FdFZh6yGWF8FBog__&Key-Pair-Id=K3C0L9WB6U5DUC",
+  "assembly": "FTC-07",
+  "assembly_id": 7,
+  "page_id": 4,
+  "source_url": "https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0",
+  "standard_edition": "ASME Y14.5M-1994; ASME Y14.41-2003",
+  "page_answer_choices": [
+    "INNER AND OUTER RADII OF ENTIRE GROOVE",
+    "INNER AND OUTER WALL OF ENTIRE GROOVE",
+    "Profile Surface .006|A|B|C",
+    "Profile Surface .030|A|B|C\nProfile Surface .005|A|B|C",
+    "R.012 - .022"
+  ],
+  "n_page_elements": 5
+}

@@ -39,9 +39,20 @@ INSPECTABLE_CLASSES: frozenset[str] = frozenset(
 
 def _balloon_sort_key(bnum: Any) -> tuple[int, int, str, str]:
     s = str(bnum or "").strip()
-    m = re.match(r"^(\d+)(?:-(\d+)|([A-HJ-NP-Z]))?$", s)
+    if not s:
+        return (999999, 0, "", s)
+    from inspection.drawing_patterns import format_balloon_id
+
+    norm = format_balloon_id(s)
+    if isinstance(norm, int):
+        return (norm, 0, "", s)
+    if isinstance(norm, str):
+        m_n = re.match(r"^(\d+)(?:[\-./](\d+)|([A-HJ-NP-Za-hj-np-z]))?$", norm)
+        if m_n:
+            return (int(m_n.group(1)), int(m_n.group(2) or 0), (m_n.group(3) or "").upper(), s)
+    m = re.match(r"^(\d+)(?:[\-./](\d+)|([A-HJ-NP-Za-hj-np-z]))?$", s)
     if m:
-        return (int(m.group(1)), int(m.group(2) or 0), m.group(3) or "", s)
+        return (int(m.group(1)), int(m.group(2) or 0), (m.group(3) or "").upper(), s)
     return (999999, 0, "", s)
 
 
@@ -1099,7 +1110,7 @@ def associate_characteristics(
     # (e.g. Ø54.98 / Ø54.96, 21.25 / 20.75, Ø59.2 / Ø58.8) BEFORE linking balloons so an orphaned
     # bottom half never steals an adjacent GD&T or reference balloon (e.g. 13, 20B, 15).
     if len(inspectable) >= 2:
-        _pre_lim_re = re.compile(r"^\s*([Ø⌀ø∅RC]?)\s*(\d+(?:\.\d+)?)\s*([°]?)\s*$")
+        _pre_lim_re = re.compile(r"^\s*(SØ|SR|CR|□|⌒|[Ø⌀ø∅RC]?)\s*(\d+(?:[.,]\d+)?)\s*([°]?)\s*$", re.I)
         _merged_drop_ids: set[str] = set()
         _sorted_insp = sorted(inspectable, key=lambda it: (float(it["bbox"][1]), float(it["bbox"][0])))
         for i_t, top_it in enumerate(_sorted_insp):
@@ -1112,7 +1123,7 @@ def associate_characteristics(
             if not mt:
                 continue
             t_pre, t_num_s, t_suf = mt.group(1), mt.group(2), mt.group(3)
-            t_val = float(t_num_s)
+            t_val = float(t_num_s.replace(",", "."))
             tx, ty, tw, th = [float(v) for v in top_it["bbox"][:4]]
             for bot_it in _sorted_insp[i_t + 1 :]:
                 tid_b = str(bot_it.get("id") or "")
@@ -1132,11 +1143,13 @@ def associate_characteristics(
                 if not mb:
                     continue
                 b_pre, b_num_s, b_suf = mb.group(1), mb.group(2), mb.group(3)
-                if (t_pre.upper() != b_pre.upper()) and (t_pre and b_pre):
+                # Never merge a radius ('R') with a plain linear dimension (e.g. '0.46' + 'R0.5')
+                _t_pu, _b_pu = t_pre.upper(), b_pre.upper()
+                if _t_pu != _b_pu and not ({_t_pu, _b_pu} <= {"", "Ø", "⌀", "∅"}):
                     continue
                 if t_suf != b_suf:
                     continue
-                b_val = float(b_num_s)
+                b_val = float(b_num_s.replace(",", "."))
                 hi_v, lo_v = max(t_val, b_val), min(t_val, b_val)
                 if hi_v <= lo_v or lo_v <= 0:
                     continue
@@ -1463,6 +1476,67 @@ def associate_characteristics(
                 if d_out_m > 12.0:
                     b["view_id"] = None
         target_dim_segs = _build_target_dimension_segments(all_targets, segments)
+
+        # Step 2a-vector (VECTOR PDFs only): build exact Shapely STRtree + NetworkX leader graph
+        # over raw PDF line segments and solve globally optimal 1-to-1 matching via SciPy Hungarian
+        # algorithm. Any unmatched balloon falls through seamlessly to Step 2a / 2a-long / 2b / 3.
+        if (
+            str(page_kind or "RASTER").upper() == "VECTOR"
+            and vector_segments
+            and remaining_balloons
+            and inspectable
+        ):
+            try:
+                from inspection.vector_graph import VectorLeaderGraph, solve_global_balloon_assignment
+
+                _vgraph = VectorLeaderGraph(vector_segments, w, h)
+                if _vgraph.ready:
+                    _unlinked_insp = [t for t in inspectable if t.get("id") not in linked_target_ids]
+                    _pair_costs: list[tuple[int, int, float]] = []
+                    _pair_polys: dict[tuple[int, int], list[list[int]]] = {}
+                    for _bi, _b in enumerate(remaining_balloons):
+                        if _b.get("linked_to_id"):
+                            continue
+                        _hits = _vgraph.trace_targets(
+                            _b["bbox"],
+                            _unlinked_insp,
+                            all_balloons=remaining_balloons,
+                            excluded_regions=hard_cross_exclusions,
+                            max_path_len=min(980.0, 0.36 * sheet_diag),
+                            max_hops=4,
+                            end_touch_pad=18.0,
+                        )
+                        for _ti, _sc, _poly in _hits[:4]:
+                            _t_cand = _unlinked_insp[_ti]
+                            if view_bboxes_by_id and not _same_view_allowed(_b, _t_cand, view_bboxes_by_id, view_diag_map):
+                                continue
+                            _pair_costs.append((_bi, _ti, float(_sc)))
+                            _pair_polys[(_bi, _ti)] = _poly
+                    _assigned = solve_global_balloon_assignment(
+                        len(remaining_balloons),
+                        len(_unlinked_insp),
+                        _pair_costs,
+                        unmatched_cost=820.0,
+                    )
+                    if _assigned:
+                        _matched_b_idxs = set(_assigned.keys())
+                        for _bi, _ti in _assigned.items():
+                            _b_m = remaining_balloons[_bi]
+                            _t_m = _unlinked_insp[_ti]
+                            if _t_m.get("id") in linked_target_ids:
+                                continue
+                            _attach_balloon_to_target(
+                                _b_m,
+                                _t_m,
+                                "leader_line",
+                                _pair_polys.get((_bi, _ti)),
+                            )
+                            linked_target_ids.add(_t_m["id"])
+                        remaining_balloons = [
+                            _b for _bi, _b in enumerate(remaining_balloons) if _bi not in _matched_b_idxs
+                        ]
+            except Exception as _vg_exc:
+                logger.debug("Vector leader graph skipped/fallback: %s", _vg_exc)
 
         # Step 2a: Lock tight row-aligned adjacent balloons (<= 45px) first so distant leaders cannot steal them
         step2b_balloons: list[dict[str, Any]] = []
@@ -1896,11 +1970,15 @@ def associate_characteristics(
                 b_candidates.append(src_it["balloon_number"])
             if (src_it.get("parsed") or {}).get("balloon_number") is not None:
                 b_candidates.append(src_it["parsed"]["balloon_number"])
+            from inspection.drawing_patterns import format_balloon_id as _fmt_bid
+
             for bc in b_candidates:
-                m_int = re.match(r"^(\d+)", str(bc).strip())
+                norm_bc = _fmt_bid(str(bc).strip())
+                src_s = str(norm_bc) if norm_bc is not None else str(bc).strip()
+                m_int = re.match(r"^(\d+)", src_s)
                 if m_int:
                     val_i = int(m_int.group(1))
-                    if 1 <= val_i <= 500:
+                    if 1 <= val_i <= 999:
                         existing_int_nums.add(val_i)
 
         max_existing = max(existing_int_nums) if existing_int_nums else 0
