@@ -300,7 +300,7 @@ def _prepare_clean_crop(
     angle_bins: dict[int, float] = {}
     if lines is not None:
         line_thick = max(5, int(round(2.25 * scale)))
-        for ln in lines[:, 0]:
+        for ln in lines.reshape(-1, 4):
             x1, y1, x2, y2 = int(ln[0]), int(ln[1]), int(ln[2]), int(ln[3])
             length = math.hypot(x2 - x1, y2 - y1)
             ang = math.degrees(math.atan2(y2 - y1, x2 - x1))

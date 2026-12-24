@@ -284,7 +284,7 @@ def detect_handwritten_redlines(
             )
             diag_count = 0
             if lines is not None:
-                for ln in lines[:, 0]:
+                for ln in lines.reshape(-1, 4):
                     lx0, ly0, lx1, ly1 = [int(v) for v in ln]
                     dx, dy = abs(lx1 - lx0), abs(ly1 - ly0)
                     if dx > 6 and dy > 8:
