@@ -72,7 +72,7 @@ training/cache/
 training/augmented/
 training/split.json
 training/runs/
-models/
+/models/
 weights/
 *.pt
 *.pth
