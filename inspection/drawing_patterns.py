@@ -1132,6 +1132,19 @@ def parse_unknown_structure(
         return None
     if re.fullmatch(r"\d{4,}", s):
         return None
+    # Reject ship/contract/drawing/plan/archive reference numbers (e.g. "THRU SS 416", "SS 522 THRU SS 529",
+    # "N102s 36976", "BU. NO. 533828", "DRG. 150-409K", "AS ITEM 397", "150-408K", "1781-381")
+    if re.search(
+        r"\b(?:THRU\s+SS|SS\s*\d{2,4}\s*[-–]|N\d{2,4}[A-Z]?\s*\d{3,}|BU\.?\s*N[O0]\.?|DRG\.?\s*\d|"
+        r"AS\s+ITEM\b|PLAN\s+N[O0]\.?|CONTRACT\s+N[O0]\.?|ORDER\s+N[O0]\.?)\b",
+        s,
+        re.I,
+    ):
+        return None
+    if re.fullmatch(r"\d{2,4}\s*[-–.]\s*\d{2,4}[A-Z]", s, re.I):
+        return None
+    if re.fullmatch(r"\d{4}\s*[-–]\s*\d{3,4}", s):
+        return None
     # Reject bare scale ratios ("1.5:1", "1:2"), mass/weight ("265 g", "1.781 kg"),
     # standalone quantity suffixes ("4 No.s"), and flat general tolerance ("±0.1 UNLESS STATED")
     if re.fullmatch(r"\d+(?:\.\d+)?\s*:\s*\d+(?:\.\d+)?", s):

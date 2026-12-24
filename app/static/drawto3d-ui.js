@@ -82,7 +82,7 @@
   function renderMaterials(d23) {
     const mats = d23.materials || state.materials || [];
     state.materials = mats;
-    const current = d23.appearance || "Standard";
+    const current = d23.appearance || "Polished steel";
     const html = buildMaterialOptionsHtml(mats, current);
     ["d23MaterialSel", "viewerMaterialSel"].forEach((id) => {
       const sel = el(id);
@@ -586,7 +586,7 @@
 
   async function submitManualBuild(partPayload) {
     if (!state.projectId) return;
-    const material = el("viewerMaterialSel")?.value || el("d23MaterialSel")?.value || "Standard";
+    const material = el("viewerMaterialSel")?.value || el("d23MaterialSel")?.value || "Polished steel";
     const btn = el("d23ModalBuildBtn");
     const qbtn = el("d23QuickBuildSuggestedBtn");
     if (btn) {
@@ -656,7 +656,7 @@
       btn.disabled = true;
       btn.textContent = "Converting…";
       try {
-        const mat = el("viewerMaterialSel")?.value || el("d23MaterialSel")?.value || "Standard";
+        const mat = el("viewerMaterialSel")?.value || el("d23MaterialSel")?.value || "Polished steel";
         const res = await fetch(`/api/inspection/projects/${state.projectId}/build3d?refresh=true`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -680,7 +680,7 @@
       btn.disabled = true;
       btn.textContent = "Rebuilding…";
       try {
-        const mat = el("viewerMaterialSel")?.value || el("d23MaterialSel")?.value || "Standard";
+        const mat = el("viewerMaterialSel")?.value || el("d23MaterialSel")?.value || "Polished steel";
         const res = await fetch(`/api/inspection/projects/${state.projectId}/build3d?refresh=true`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },

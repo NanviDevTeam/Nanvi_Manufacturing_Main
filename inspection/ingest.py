@@ -140,6 +140,8 @@ def assess_image_clarity(
         reasons.append("low_ocr_confidence")
     if page_kind != "VECTOR" and n_toks >= 25 and tok_hs and (med_tok_h < 16.5 or p25_tok_h < 12.5):
         reasons.append("text_resolution_too_low")
+    if page_kind == "RASTER" and ow > 0 and oh > 0 and (max(ow, oh) < 650 or min(ow, oh) < 460) and ink_pixels >= 5000 and n_toks < 25:
+        reasons.append("resolution_too_low")
     if page_kind == "RASTER" and ow > 0 and oh > 0 and max(ow, oh) < 900 and n_toks >= 65 and mean_conf < 0.88:
         reasons.append("dense_drawing_low_resolution")
     if page_kind == "RASTER" and ink_pixels >= 5000 and n_toks < 3 and lap_var < 120.0:
@@ -2102,6 +2104,53 @@ def merge_nearby_tokens(
 # Public Entry Point
 # ---------------------------------------------------------------------------
 
+def _has_usable_pdf_text_layer(raw_words: Sequence[Any], page_w_pt: float, page_h_pt: float) -> bool:
+    """Return False when a PDF's text layer contains only giant watermark text or stamp words with no digits.
+
+    Many CAD PDFs have vector-stroked/outlined dimensions plus a stamped text watermark
+    (e.g. 'DFM ONLY', 'DRAFT', 'CONFIDENTIAL'). Treating those 1-4 non-numeric words as a
+    real vector text layer skips OCR entirely and yields 0 extracted characteristics.
+    """
+    if not raw_words:
+        return False
+    pw = max(1.0, float(page_w_pt))
+    ph = max(1.0, float(page_h_pt))
+    usable: list[str] = []
+    for entry in raw_words:
+        if len(entry) < 5:
+            continue
+        x0, y0, x1, y1, word = float(entry[0]), float(entry[1]), float(entry[2]), float(entry[3]), str(entry[4]).strip()
+        if not word:
+            continue
+        ww = max(0.0, x1 - x0)
+        wh = max(0.0, y1 - y0)
+        # Skip giant overlay watermark words spanning >= 18% of sheet width or height
+        if ww >= 0.18 * pw or wh >= 0.18 * ph:
+            continue
+        usable.append(word)
+    if not usable:
+        return False
+    if len(usable) < 5 and not any(any(ch.isdigit() for ch in w) for w in usable):
+        return False
+    return True
+
+
+def _extract_pdf_watermark_bboxes(raw_words: Sequence[Any], page_w_pt: float, page_h_pt: float) -> list[Any]:
+    """Identify giant diagonal/overlay watermark words so OCR fallback knows a watermark was present."""
+    pw = max(1.0, float(page_w_pt))
+    ph = max(1.0, float(page_h_pt))
+    wm: list[Any] = []
+    for entry in raw_words:
+        if len(entry) < 5:
+            continue
+        x0, y0, x1, y1, word = float(entry[0]), float(entry[1]), float(entry[2]), float(entry[3]), str(entry[4]).strip()
+        if not word:
+            continue
+        if (x1 - x0) >= 0.18 * pw or (y1 - y0) >= 0.18 * ph:
+            wm.append(entry)
+    return wm
+
+
 def ingest_drawing(file_path: str | Path, max_pages: int = 5, force_ocr: bool = False) -> list[IngestPageResult]:
     """Ingest a PDF or raster drawing (PNG/JPG/WEBP/BMP/TIFF) into standardized page records.
 
@@ -2133,6 +2182,15 @@ def ingest_drawing(file_path: str | Path, max_pages: int = 5, force_ocr: bool = 
                 scale = dpi / 72.0
 
                 raw_words = [] if force_ocr else page.get_text("words")  # (x0, y0, x1, y1, word, block_no, line_no, word_no)
+                if raw_words and not _has_usable_pdf_text_layer(raw_words, rect.width, rect.height):
+                    wm_words = _extract_pdf_watermark_bboxes(raw_words, rect.width, rect.height)
+                    logger.info(
+                        "PDF page %d text layer has only watermark/non-numeric stamp text (%d word(s), %d giant watermark(s)); falling back to OCR.",
+                        page_num,
+                        len(raw_words),
+                        len(wm_words),
+                    )
+                    raw_words = []
                 if raw_words:
                     pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY)
                     gray = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width).copy()

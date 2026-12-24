@@ -128,7 +128,7 @@ def _project_drawto3d_settings(data: Optional[dict[str, Any]]) -> dict[str, Any]
             except (TypeError, ValueError):
                 continue
     return {
-        "material": str(raw.get("material") or "Standard"),
+        "material": str(raw.get("material") or "Polished steel"),
         "values": clean_vals,
         "manual_part": raw.get("manual_part") if isinstance(raw.get("manual_part"), dict) else None,
     }
@@ -354,7 +354,7 @@ def _load_drawto3d_settings_file(pid: str) -> dict[str, Any]:
                 return _project_drawto3d_settings({"drawto3d_settings": raw})
         except Exception:
             pass
-    return {"material": "Standard", "values": {}, "manual_part": None}
+    return {"material": "Polished steel", "values": {}, "manual_part": None}
 
 
 def _save_drawto3d_settings_file(pid: str, **updates: Any) -> dict[str, Any]:
@@ -1857,7 +1857,7 @@ class DrawTo3DManualBuildBody(BaseModel):
 
 
 class DrawTo3DMaterialBody(BaseModel):
-    material: str = "Standard"
+    material: str = "Polished steel"
 
 
 @router.post("/projects/{pid}/build3d")
@@ -2017,7 +2017,7 @@ def set_drawto3d_material(
     sess = _insp_session(request, db)
     _require_insp_step(sess, 2)
     p = _project_for_drawto3d(db, pid, sess=sess)
-    mat_name = body.material or "Standard"
+    mat_name = body.material or "Polished steel"
     with _project_lock(pid):
         cfg = _save_drawto3d_settings_file(pid, material=mat_name)
     out_dir = _inspection_dir(pid)
@@ -2160,7 +2160,7 @@ async def standalone_drawto3d_convert(
         src_path,
         out_dir=out_dir,
         stem="inspection_model",
-        material_name=material or "Standard",
+        material_name=material or "Polished steel",
     )
     stage3d["project_id"] = run_id
     return stage3d

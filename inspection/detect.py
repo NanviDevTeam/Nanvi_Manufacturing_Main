@@ -139,6 +139,11 @@ _NON_DIM_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"^\d+\s*:\s*\d+$"),  # pure scale 1:2, 2:1 (no units/tolerance/symbol)
     re.compile(r"^[A-Z]{2,}\d*[-_]\d+$"),  # drawing codes
     re.compile(r"^(?:WEIGHT|MASS|MAT(?:ERIAL)?|FINISH|COATING|TOLERANCE)\b", re.I),
+    re.compile(r"\b(?:THRU\s+SS|SS\s*\d{2,4}\s*[-–]|N\d{2,4}[A-Z]?\s*\d{3,}|BU\.?\s*N[O0]\.?|DRG\.?\s*\d|AS\s+ITEM\b|PLAN\s+N[O0]\.?|CONTRACT\s+N[O0]\.?|ORDER\s+N[O0]\.?)\b", re.I),
+    re.compile(r"^\s*(?:THRU\s+)?SS\s*\*?\s*\d{2,4}(?:\s*[-–]\s*\d{2,4})?(?:\s*[-–]\s*[A-Z])?\s*$", re.I),
+    re.compile(r"^\s*(?:II|TI|TT|JJ|LI)\s*\d{3,4}\s*$", re.I),
+    re.compile(r"^\d{2,4}\s*[-–.]\s*\d{2,4}[A-Z]$", re.I),  # plan numbers like 150-408K
+    re.compile(r"^\d{4}\s*[-–]\s*\d{3,4}$"),  # archive stamps like 1781-381
 )
 
 
@@ -520,8 +525,52 @@ def _detect_circle_and_box_contours(
             elif len(approx) == 3 and 0.6 <= aspect <= 1.7 and rect_extent >= 0.35:
                 boxes.append({"bbox": [x, y, bw, bh], "kind": "triangle"})
 
-    # Deduplicate nested circles (concentric outer/inner ink borders of the same ring)
-    circles.sort(key=lambda c: -c["r"])
+    # Solid filled circular balloons (e.g. blue/red/green filled circles with white numbers inside):
+    # close small digit holes, then open with an ellipse kernel to detach thin 1-3 px leader lines.
+    _, bin_dark_fill = cv2.threshold(gray, 165, 255, cv2.THRESH_BINARY_INV)
+    k_dclose = max(5, min(11, int(round(min_dim * 0.0055)) | 1))
+    k_dopen = max(7, min(13, int(round(min_dim * 0.007)) | 1))
+    dark_closed = cv2.morphologyEx(bin_dark_fill, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dclose, k_dclose)))
+    dark_opened = cv2.morphologyEx(dark_closed, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k_dopen, k_dopen)))
+    cnts_fill, _ = cv2.findContours(dark_opened, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    for cf in cnts_fill:
+        af = cv2.contourArea(cf)
+        if af < 110 or af > 3600:
+            continue
+        xf, yf, bwf, bhf = cv2.boundingRect(cf)
+        if any(_bbox_contains_center(ex, [xf, yf, bwf, bhf]) for ex in excluded_boxes):
+            continue
+        pf = cv2.arcLength(cf, True)
+        if pf <= 0:
+            continue
+        circ_f = 4.0 * math.pi * af / (pf * pf)
+        aspect_f = bwf / max(1.0, float(bhf))
+        if 0.72 <= aspect_f <= 1.38 and circ_f >= 0.70:
+            (cxf, cyf), rf = cv2.minEnclosingCircle(cf)
+            if min_r <= rf <= max_r and (af / (math.pi * rf * rf)) >= 0.65:
+                # Require white interior digit contrast inside a truly dark circular disk (exclude white-background rings)
+                ix0, iy0 = max(0, xf + 2), max(0, yf + 2)
+                ix1, iy1 = min(w, xf + bwf - 2), min(h, yf + bhf - 2)
+                sub_f = gray[iy0:iy1, ix0:ix1]
+                if sub_f.size >= 16:
+                    sh_f, sw_f = sub_f.shape[:2]
+                    yy, xx = np.ogrid[:sh_f, :sw_f]
+                    dist_norm = np.sqrt(((xx - sw_f / 2.0) / max(1.0, sw_f / 2.0)) ** 2 + ((yy - sh_f / 2.0) / max(1.0, sh_f / 2.0)) ** 2)
+                    disk_px = sub_f[dist_norm <= 0.85]
+                    if disk_px.size >= 12 and float(np.median(disk_px)) < 155.0 and float(np.mean(disk_px < 170)) >= 0.45 and int(np.percentile(disk_px, 95)) >= 195:
+                        r_pad_f = rf + 1.0
+                        circles.append(
+                            {
+                                "cx": float(cxf),
+                                "cy": float(cyf),
+                                "r": float(r_pad_f),
+                                "bbox": [int(cxf - r_pad_f), int(cyf - r_pad_f), int(2 * r_pad_f), int(2 * r_pad_f)],
+                                "filled": True,
+                            }
+                        )
+
+    # Deduplicate nested circles (prefer solid filled balloons over slightly larger hollow contours)
+    circles.sort(key=lambda c: (0 if c.get("filled") else 1, -c["r"]))
     uniq_circles: list[dict[str, Any]] = []
     for c in circles:
         if any(
@@ -1488,11 +1537,37 @@ def _detect_roughness_triangles(
 def _detect_vector_diameter_symbol(
     gray: np.ndarray,
     bbox: Sequence[float],
+    *,
+    _rotated: bool = False,
 ) -> bool:
     """Detect vector-drawn diameter symbol (circle + diagonal slash) immediately preceding numeric text."""
     bx, by, bw, bh = [int(v) for v in bbox[:4]]
-    line_bh = min(bh, 42)
     H, W = gray.shape[:2]
+    # Handle vertical bottom-to-top callouts (rotated 90° CCW on sheet, e.g. vertical 'Ø20'):
+    # extract a padded strip including space below the text, rotate 90° CW so Ø sits to the left,
+    # erase thin full-width horizontal arrow lines, and reuse the horizontal detector.
+    if not _rotated and bh >= int(round(1.35 * max(1, bw))) and bw >= 8:
+        pad_x = max(12, int(round(0.65 * bw)))
+        pad_below = max(46, int(round(2.4 * bw)))
+        x0_v = max(0, bx - pad_x)
+        x1_v = min(W, bx + bw + pad_x)
+        y0_v = max(0, by - 8)
+        y1_v = min(H, by + bh + pad_below)
+        if (x1_v - x0_v) >= 12 and (y1_v - y0_v) >= 24:
+            rot_v = cv2.rotate(gray[y0_v:y1_v, x0_v:x1_v], cv2.ROTATE_90_CLOCKWISE)
+            _, r_inv = cv2.threshold(rot_v, 210, 255, cv2.THRESH_BINARY_INV)
+            h_k = cv2.getStructuringElement(cv2.MORPH_RECT, (max(20, int(rot_v.shape[1] * 0.55)), 1))
+            h_ln = cv2.dilate(cv2.morphologyEx(r_inv, cv2.MORPH_OPEN, h_k), np.ones((3, 1), np.uint8))
+            rot_clean = rot_v.copy()
+            rot_clean[h_ln > 0] = 255
+            rot_clean = cv2.resize(rot_clean, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+            new_bx = int(round((y1_v - (by + bh)) * 2.0))
+            new_by = int(round((bx - x0_v) * 2.0))
+            new_bw = int(round(bh * 2.0))
+            new_bh = int(round(bw * 2.0))
+            if _detect_vector_diameter_symbol(rot_clean, [new_bx, new_by, new_bw, new_bh], _rotated=True):
+                return True
+    line_bh = min(bh, 42)
     sym_w = max(46, int(2.0 * line_bh))
     x0 = max(0, bx - sym_w - 10)
     x1 = min(W, bx + 6)
@@ -3908,12 +3983,14 @@ def compute_completeness_summary(
         (body_total >= 3 and n_items == 0)
         or (n_items <= 6 and body_ratio >= 0.65 and body_unclaimed >= 8)
         or (n_items <= 8 and body_ratio >= 0.75 and body_unclaimed >= 15)
+        or (body_total >= 25 and body_ratio >= 0.25 and body_unclaimed >= 15)
     )
     ink_incomplete = bool(
         ink_info.get("ink_checked")
-        and float(ink_info.get("unexplained_ink_ratio", 0.0)) >= 0.35
-        and int(ink_info.get("unexplained_ink_components", 0)) >= 20
-        and n_items <= 6
+        and (
+            (float(ink_info.get("unexplained_ink_ratio", 0.0)) >= 0.35 and int(ink_info.get("unexplained_ink_components", 0)) >= 20 and n_items <= 6)
+            or (float(ink_info.get("unexplained_ink_ratio", 0.0)) >= 0.16 and int(ink_info.get("unexplained_ink_components", 0)) >= 80 and body_unclaimed >= 10)
+        )
     )
     possibly_incomplete = bool(image_content_not_read or possibly_incomplete_tokens or ink_incomplete)
 
@@ -4182,9 +4259,20 @@ def detect_items(
         return False
 
     gen_tol, default_unit = _extract_general_tolerance_from_layout(layout)
+    _tb_explicit_u = str((((layout or {}).get("title_block") or {}).get("metadata") or {}).get("units") or "").strip().lower()
+    if _tb_explicit_u not in ("mm", "in"):
+        _imp_hits = 0
+        _met_hits = 0
+        for _tk_u in tokens:
+            _tt_u = str(_tk_u.get("text") or "")
+            if re.search(r'\b(?:UNC|UNF|NPT|PIPE\s*TAP|INCHES?)\b|#\s*\d{1,2}\s*[-–]\s*\d{2}\b|\d\s*["″]\s*(?:[A-Za-z]|$)|\bB\.?\s*C\.?\b', _tt_u, re.I):
+                _imp_hits += 1
+            if re.search(r"\b(?:mm|MM|ISO\s*2768|DIN\s*ISO)\b|\bM\d{1,2}\s*[x×]\s*\d", _tt_u):
+                _met_hits += 1
+        if _imp_hits >= 3 and _met_hits == 0:
+            default_unit = "in"
     _pref_u = str(preferred_unit or "").strip().lower()
     _explicit_pref_u = _pref_u if _pref_u in ("mm", "in") else None
-    _tb_explicit_u = str((((layout or {}).get("title_block") or {}).get("metadata") or {}).get("units") or "").strip().lower()
     target_unit = _explicit_pref_u or (_tb_explicit_u if _tb_explicit_u in ("mm", "in") else (default_unit if default_unit in ("mm", "in") else "mm"))
     _enforce_single_unit = bool(_explicit_pref_u or _tb_explicit_u in ("mm", "in"))
     yolo_raw, yolo_status = run_yolo_detection(
@@ -4215,6 +4303,8 @@ def detect_items(
         balloon_number: Optional[int | str] = None,
         balloon_source: Optional[str] = None,
     ) -> None:
+        if cls != "note" and any(_bbox_contains_center(ex, bbox) for ex in excluded_for_chars):
+            return
         view_id, view_label, in_iso = _assign_view(bbox, views)
         p = dict(parsed or {})
         needs_rev = bool(p.get("needs_review", False))
@@ -4745,7 +4835,7 @@ def detect_items(
     if len(read_pill_entries) >= 2:
         for u_ent in unread_pill_entries:
             claimed_bboxes.append(u_ent["bbox"])
-    if has_ocr_tokens and (len(read_pill_entries) + len(unread_pill_entries)) >= 3:
+    if has_ocr_tokens and len(read_pill_entries) >= 2 and (len(read_pill_entries) + len(unread_pill_entries)) >= 3:
         total_p = len(read_pill_entries) + len(unread_pill_entries)
         # Demote lower-confidence duplicate integer reads or out-of-range reads (> total_p + 2) to unread_pill_entries
         by_bstr: dict[str, list[dict[str, Any]]] = {}
@@ -4933,6 +5023,7 @@ def detect_items(
                 items[-1].validation_messages.append("number inferred from sequence")
             items[-1].needs_review = True
 
+    _filled_circ_ocr_calls = 0
     for circ in circles:
         if any(_bbox_iou_xywh(circ["bbox"], cb) > 0.20 or _bbox_contains_center(cb, circ["bbox"], pad=3.0) for cb in claimed_bboxes):
             continue
@@ -4947,6 +5038,35 @@ def detect_items(
             <= max(10.0, 0.72 * r)
             and max(t["bbox"][2], t["bbox"][3]) <= 2.6 * r
         ]
+        # Solid filled dark circular balloons (e.g. blue/red/green bubbles with white digits):
+        # invert interior crop and run fast recognition-only OCR when full-sheet OCR missed them.
+        if not inner and circ.get("filled") and pill_balloon_count < 3 and _filled_circ_ocr_calls < 64:
+            cx0, cy0, cw0, ch0 = [int(v) for v in circ["bbox"][:4]]
+            ins = max(2, int(round(0.14 * min(cw0, ch0))))
+            ccrop = gray[max(0, cy0 + ins) : min(gray.shape[0], cy0 + ch0 - ins), max(0, cx0 + ins) : min(gray.shape[1], cx0 + cw0 - ins)]
+            if ccrop.size >= 36 and float(np.median(ccrop)) < 155.0:
+                _filled_circ_ocr_calls += 1
+                try:
+                    from inspection.ingest import _run_rapidocr_rec_only
+                    # Mask outer corners to background gray so dark-disk inversion isolates only white digits
+                    ch_c, cw_c = ccrop.shape[:2]
+                    yy_c, xx_c = np.ogrid[:ch_c, :cw_c]
+                    dn_c = np.sqrt(((xx_c - cw_c / 2.0) / max(1.0, cw_c / 2.0)) ** 2 + ((yy_c - ch_c / 2.0) / max(1.0, ch_c / 2.0)) ** 2)
+                    clean_c = ccrop.copy()
+                    bg_val = int(round(float(np.median(ccrop[dn_c <= 0.85])))) if np.any(dn_c <= 0.85) else 100
+                    clean_c[dn_c > 0.90] = bg_val
+                    inv = 255 - clean_c
+                    cup = cv2.resize(inv, None, fx=4.0, fy=4.0, interpolation=cv2.INTER_CUBIC)
+                    _, cbin = cv2.threshold(cup, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+                    cpad = cv2.copyMakeBorder(cbin, 16, 16, 16, 16, cv2.BORDER_CONSTANT, value=255)
+                    rec_c = _run_rapidocr_rec_only(cv2.cvtColor(cpad, cv2.COLOR_GRAY2BGR), use_crop_cache=True)
+                    for rtxt_c, rconf_c in (rec_c or []):
+                        rt_s = str(rtxt_c or "").strip()
+                        if re.fullmatch(r"\d{1,3}", rt_s) and 1 <= int(rt_s) <= 200 and float(rconf_c or 0.0) >= 0.55:
+                            inner = [{"text": rt_s, "bbox": circ["bbox"], "confidence": float(rconf_c), "source": "rapidocr_filled_circle"}]
+                            break
+                except Exception:
+                    pass
         # Check if this round circle is a B1/B2 revision marker -> link to revision table row instead of balloon!
         rev_hit = next(
             (str(t.get("text", "")).strip() for t in inner if _REVISION_MARKER_RE.match(str(t.get("text", "")).strip())),
@@ -5114,7 +5234,12 @@ def detect_items(
                         p_diag = _parse_dimension_with_hole_depth(rtxt, default_unit=default_unit, general_tolerance=gen_tol)
                         if p_diag is None:
                             continue
-                        clean_bonus = 1 if ("unparsed suffix" not in str(p_diag.get("note") or "").lower()) else 0
+                        # Reject garbled angled OCR candidates that themselves contain flattened stacked-tolerance junk
+                        # or unparsed suffixes so they never swallow/delete clean vertical or horizontal dimensions.
+                        from inspection.stacked_tol_ocr import looks_like_stacked_tol_artifact
+                        if looks_like_stacked_tol_artifact(rtxt, p_diag) or "unparsed suffix" in str(p_diag.get("note") or "").lower():
+                            continue
+                        clean_bonus = 1
                         pref_bonus = 2 if re.match(r"^(?:\(|[RCØ])", rtxt, re.I) else 0
                         raw_diag_cands.append({
                             "text": rtxt,
@@ -5206,7 +5331,6 @@ def detect_items(
         text = re.sub(r"^(\(?\s*)[gq9]\s*(?=\d+(?:[.,]\d+)?\s*(?:MAX|MIN))", r"\1Ø", text, flags=re.I)
         text = re.sub(r"^R[1o]\s*(0\.8|1\.6|3\.2|6\.3|12\.5|25)/?$", r"Ra\1", text)
         text = re.sub(r"^(0[:.]?8|1[:.]?6|3[:.]?2|6[:.]?3|12[:.]?5)/$", lambda m: "Ra " + m.group(1).replace(":", "."), text)
-        text = re.sub(r"^(\(?\s*\d+\.\d+)\.8\.(\d+\s*\)?)$", r"\1±0.\2", text)
         if re.fullmatch(r"D(\d)", text):
             bx_d8, by_d8, bw_d8, bh_d8 = bbox
             has_dual_d8 = any(
@@ -5693,6 +5817,27 @@ def detect_items(
             ):
                 continue
         pdim = _parse_dimension_with_hole_depth(text, default_unit=default_unit, general_tolerance=gen_tol)
+        # Re-read CRNN-flattened stacked superscript/subscript tolerances (e.g. 3.5.8.1, 22:0:9, 3x68:89)
+        # by splitting the crop into nominal + upper tolerance + lower tolerance strips.
+        if src != "rule_pdf":
+            from inspection.stacked_tol_ocr import (
+                looks_like_stacked_tol_artifact,
+                read_stacked_tolerance_crop,
+            )
+
+            if looks_like_stacked_tol_artifact(text, pdim) or "±" in text or "*" in text:
+                _stk = read_stacked_tolerance_crop(
+                    gray,
+                    bbox,
+                    raw_text=text,
+                    default_unit=default_unit,
+                    general_tolerance=gen_tol,
+                )
+                if _stk is not None:
+                    text = _stk["text"]
+                    pdim = _stk["parsed"]
+                    conf = max(conf, float(_stk["confidence"]))
+                    src = "stacked_tol_crop_ocr"
         if pdim is not None:
             text_out = re.sub(r"(?<=[\d°A-Za-z])\s*-\s*$", "", text.strip())
             text_out = re.sub(r"(?<=\d)\s*\.\s*(?=\d)", ".", text_out)
@@ -5724,7 +5869,10 @@ def detect_items(
                     for tk in tokens
                 )
                 if not _has_rc_zero_left and _detect_vector_diameter_symbol(gray, bbox):
-                    text_out = f"Ø{text_out}"
+                    if text_out.lstrip().startswith("("):
+                        text_out = re.sub(r"^(\s*\(\s*)", r"\1Ø", text_out, count=1)
+                    else:
+                        text_out = f"Ø{text_out}"
                     pdim_dia = _parse_dimension_with_hole_depth(text_out, default_unit=default_unit, general_tolerance=gen_tol)
                     if pdim_dia is not None and pdim_dia.get("type") == "diameter":
                         pdim = pdim_dia

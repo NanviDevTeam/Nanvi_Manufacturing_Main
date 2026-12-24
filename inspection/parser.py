@@ -2072,7 +2072,13 @@ def parse_dimension(
         extra_notes.append("reference dimension - not inspected")
     else:
         kind = "DIMENSION"
-        if not has_tol and dim_type != "thread" and general_tolerance is not None:
+        has_unread_tol_suffix = any(
+            n.startswith("unparsed suffix:") and bool(re.search(r"[:\d]", n.split(":", 1)[1]))
+            for n in extra_notes
+        )
+        if has_unread_tol_suffix:
+            force_needs_review = True
+        if not has_tol and not has_unread_tol_suffix and dim_type != "thread" and general_tolerance is not None:
             gen_tol = general_tolerance.get_general_tolerance(
                 nominal,
                 decimals,

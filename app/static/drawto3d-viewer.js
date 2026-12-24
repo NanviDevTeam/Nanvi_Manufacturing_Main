@@ -168,15 +168,16 @@ export function createDrawTo3DMaterial(THREE, matDef, partSize = 35.0, isCutFace
   }
 
   const m = matDef || {
-    name: "Standard",
-    color: [0.74, 0.77, 0.81],
-    metallic: 0.0,
-    roughness: 0.4,
+    name: "Polished steel",
+    group: "Metal",
+    color: [0.80, 0.81, 0.83],
+    metallic: 1.0,
+    roughness: 0.20,
     opacity: 1.0,
-    grooves: 0.0,
+    grooves: 0.05,
     wood: null,
-    reflect: null,
-    plain: true,
+    reflect: [0.62, 0.625, 0.64],
+    plain: false,
   };
 
   if (m.plain) {

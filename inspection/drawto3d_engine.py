@@ -167,11 +167,14 @@ def list_materials() -> list[dict[str, Any]]:
     return out
 
 
+DEFAULT_MATERIAL = "Polished steel"
+
+
 def resolve_material(material_name: Optional[str]):
     ensure_drawto3d_loaded()
     from core.materials import get
 
-    return get(material_name)
+    return get(material_name or DEFAULT_MATERIAL)
 
 
 def load_document(drawing_path: str | Path, *, use_cache: bool = True):
@@ -998,7 +1001,7 @@ def _adapt_conversion_result(
         "product_name": res.product_name,
         "family": res.recipe.family.value,
         "material": mat_val,
-        "appearance": getattr(res.look, "name", None) or (look.name if look else "Standard"),
+        "appearance": getattr(res.look, "name", None) or (look.name if look else DEFAULT_MATERIAL),
         "materials": list_materials(),
         "title_block": _serialize_title_block(tb),
         "checks": _json_safe(res.checks),
@@ -1172,7 +1175,7 @@ def _not_readable_stage3d(
             "readable": False,
             "message": message,
             "material": mat_val,
-            "appearance": material_name or "Standard",
+            "appearance": material_name or DEFAULT_MATERIAL,
             "materials": list_materials(),
             "title_block": _serialize_title_block(tb),
             "import_warnings": warnings,

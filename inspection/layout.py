@@ -30,6 +30,8 @@ _TITLE_BLOCK_KEYWORDS = (
     "WEIGHT", "MASS", "UNIT", "UNITS", "THIRD ANGLE", "FIRST ANGLE", "VIEWS TO ISO", "PROJECTION",
     "SHEET", "TOLERANCE", "UNLESS", "SIZE", "DATE", "DO NOT SCALE", "NICHT ABMESSEN",
     "SOLIDWORKS", "AUTOCAD", "INVENTOR", "CREO",
+    # Vintage / US Navy / German / generic title-block headers
+    "PLAN NUMBER", "CONTRACTOR", "SUPERVISOR", "BUREAU OF SHIPS", "GEWICHT", "INITIALE", "FORMAT",
     # Multilingual title block headers (French, Spanish/Portuguese, Dutch, Turkish, Russian/GOST)
     "ECHELLE", "FEUILLE", "AUTEUR", "SOUDAGE", "DESSINE",
     "ESCALA", "UNIDADES", "HOJA", "FECHA", "DIBUJADO", "REVISADO", "PAGINA", "DIBUJO",
@@ -49,6 +51,7 @@ _LEGEND_KEYWORDS = (
 )
 _PART_TABLE_KEYWORDS = (
     "PART NO", "PART NUMBER", "PARTS LIST", "BILL OF MATERIALS", "BOM",
+    "LIST OF MATERIAL", "LIST OF MATERIALS", "PIECE NUMBER", "NAME OF PIECE", "NUMBER WANTED",
     "COMMENTS", "ITEM NO", "ITEM", "QTY", "DESCRIPTION", "THREAD", "SPECIFICATION", "MATL", "REMARK", "SCREW",
     # Multilingual BOM, Bend Tables, and Process Routing Tables
     "TEN CHI TIET", "VAT LIEU", "GHI CHU", "NO.",
@@ -394,7 +397,15 @@ def _detect_title_block(
         if hits == 0 and not has_yolo:
             continue
         blob_u = " ".join(str(t["text"]).upper() for t in inside)
-        # Skip standalone PART NO. / COMMENTS / BOM variant tables so they do not pose as title blocks
+        # Skip standalone PART NO. / COMMENTS / BOM / LIST OF MATERIAL tables so they do not pose as title blocks
+        is_bom_list = bool(
+            re.search(
+                r"\b(?:LIST\s+OF\s+MATERIALS?|PIECE\s+NUMBER|NUMBER\s+WANTED|NAME\s+OF\s+PIECE|PARTS\s+LIST|BILL\s+OF\s+MATERIALS?)\b",
+                blob_u,
+            )
+        )
+        if not has_yolo and is_bom_list and not any(k in blob_u for k in ("DRAWN BY", "CHECKED BY", "CONTRACTOR'S PLAN", "PLAN NUMBER", "DRAWING NO", "DWG NO")):
+            continue
         if (
             not has_yolo
             and re.search(r"\b(?:PART\s*NO\.?|COMMENTS|ITEM\s*NO\.?|QTY)\b", blob_u)
@@ -1276,7 +1287,7 @@ def _detect_part_table(
         return any(_iou(b, eb) > 0.25 or _pt_in_bbox(*_bbox_center(b), eb, pad=4) for eb in excluded)
 
     part_hdr_rx = re.compile(
-        r"\b(?:PART\s*NO\.?|PART\s*NUMBER|PARTS\s*LIST|BILL\s*OF\s*MATERIALS|BOM|ITEM\s*NO\.?|S\.?\s*NO\.?|NO\.?\s+TEN\s+CH|DIRECTION\s+ANGLE|INNER\s+RADIUS|SATIN\s+ALMA)\b",
+        r"\b(?:PART\s*NO\.?|PART\s*NUMBER|PARTS\s*LIST|LIST\s+OF\s+MATERIALS?|PIECE\s+NUMBER|BILL\s*OF\s*MATERIALS|BOM|ITEM\s*NO\.?|S\.?\s*NO\.?|NO\.?\s+TEN\s+CH|DIRECTION\s+ANGLE|INNER\s+RADIUS|SATIN\s+ALMA)\b",
         re.I,
     )
     variant_code_rx = re.compile(r"\b[A-Z0-9]{4,}\s*[-–]\s*\d{3,}\b")
@@ -3943,6 +3954,9 @@ def analyze_layout(
         ("GEAR PARAMETER TABLE", re.compile(r"\b(?:GEAR\s+(?:DATA|PARAMETERS?)|PRESSURE\s+ANGLE|HELIX\s+ANGLE|PITCH\s+DIAMETER)\b|齿轮参数|模数|压力角|螺旋角", re.I)),
         ("ALTERATION DETAILS TABLE", re.compile(r"\b(?:ALTERATION\s+DETAILS?|ALTERATION\s+RECORD|CHANGE\s+RECORD)\b", re.I)),
         ("POLAR COORDINATE TABLE", re.compile(r"\bPOLAR\s+COORD(?:INATE)?S?\b|\bTAG\s+R\s+ANGLE\b", re.I)),
+        ("BOM / LIST OF MATERIAL TABLE", re.compile(r"\b(?:LIST\s+OF\s+MATERIALS?|PIECE\s+NUMBER|NAME\s+OF\s+PIECE|NUMBER\s+WANTED)\b", re.I)),
+        ("SHIP / CONTRACT TABLE", re.compile(r"\b(?:SHIPS?\s+NUMBER|NAVY\s+CONTRACT|CONTRACT\s+NO\.?|ORDER\s+NO\.?\s+SHIPS?|BUILDER|NAVY\s+YAR[DO]|SHIPBLDG|THRU\s+SS\s*\d|SS\s*\d{3}\s*THRU)\b", re.I)),
+        ("TITLE BLOCK", re.compile(r"\b(?:CONTRACTOR'?S?\s+PLAN\s+NUMBER|BUREAU\s+OF\s+SHIPS\s+PLAN\s+NUMBER|SUPERVISOR\s+OF\s+SHIPBUILDING|DETA[I1]?LS?\s*(?:&|AND)?\s*ASSEMBLY|HIGH\s+PRESSURE\s+AIR\s+COMPRESSOR)\b", re.I)),
     ]
     _known_excl = [b for b in (tb_box, rev_box, part_box) if isinstance(b, list) and len(b) >= 4]
 
