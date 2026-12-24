@@ -62,7 +62,7 @@ training/cache/
 training/augmented/
 training/split.json
 tests/ground_truth/
-models/
+/models/
 weights/
 *.pt
 *.pth
