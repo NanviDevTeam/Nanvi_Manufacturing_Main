@@ -25,7 +25,7 @@
   <link rel="stylesheet" href="/static/website.css?v=3.0.3" />
   <script type="importmap">{"imports":{"three":"/static/vendor/three.module.js"}}</script>
   <script src="/static/media-config.js?v=1.2.1"></script>
-  <script src="/static/website.js?v=3.0.2" defer></script>
+  <script src="/static/website.js?v=3.0.3" defer></script>
 </head>
 
 <body>
@@ -117,9 +117,8 @@
     <!-- 2. FULL-BLEED DARK #031427 HERO + DARK CAD HUD VIEWPORT + 4-COLUMN TELEMETRY BAR -->
     <section class="hero-section" id="hero">
       <div class="video-bg-container">
-        <video class="video-bg-element site-bg-video" id="heroVideo" autoplay loop muted playsinline
-          poster="/static/media/hero-poster.jpg">
-          <source src="/static/media/precision-machining.mp4" type="video/mp4" />
+        <video class="video-bg-element site-bg-video" id="heroVideo" loop muted playsinline preload="none"
+          poster="/static/media/hero-poster.jpg" data-src="/static/media/precision-machining.mp4">
         </video>
         <div class="video-bg-overlay"></div>
         <div class="engineering-grid-pattern"></div>
@@ -261,9 +260,8 @@
                 <span class="bezel-status-tag">OCR_READY</span>
               </div>
               <div class="bezel-media-wrap">
-                <video class="bezel-video site-bg-video" id="introVideo" autoplay loop muted playsinline
-                  poster="/static/media/engineering-poster.jpg">
-                  <source src="/static/media/engineering-drawing.mp4" type="video/mp4" />
+                <video class="bezel-video site-bg-video" id="introVideo" loop muted playsinline preload="none"
+                  poster="/static/media/engineering-poster.jpg" data-src="/static/media/engineering-drawing.mp4">
                 </video>
                 <div class="bezel-scanner-overlay"></div>
                 <div class="bezel-hud-badge">
@@ -476,9 +474,8 @@
     <!-- 5. SECTION 4: LIGHT SURFACE (#F8F9FF) — DETERMINISTIC PIPELINE -->
     <section class="site-section workflow-section surface-light" id="workflow">
       <div class="video-bg-container" style="opacity:0.06;">
-        <video class="video-bg-element site-bg-video" id="workflowVideo" autoplay loop muted playsinline
-          poster="/static/media/hero-poster.jpg">
-          <source src="/static/media/manufacturing-process.mp4" type="video/mp4" />
+        <video class="video-bg-element site-bg-video" id="workflowVideo" loop muted playsinline preload="none"
+          poster="/static/media/hero-poster.jpg" data-src="/static/media/manufacturing-process.mp4">
         </video>
       </div>
 
@@ -702,9 +699,8 @@
     <!-- 9. SECTION 8: DARK #031427 ENTERPRISE CALL TO ACTION -->
     <section class="cta-section" id="cta">
       <div class="cta-video-container">
-        <video class="cta-video-element site-bg-video" id="ctaVideo" autoplay loop muted playsinline
-          poster="/static/media/closing-poster.jpg">
-          <source src="/static/media/closing-industrial.mp4" type="video/mp4" />
+        <video class="cta-video-element site-bg-video" id="ctaVideo" loop muted playsinline preload="none"
+          poster="/static/media/closing-poster.jpg" data-src="/static/media/closing-industrial.mp4">
         </video>
         <div class="cta-overlay"></div>
       </div>
@@ -892,8 +888,8 @@
 
       <!-- LEFT COLUMN – INDUSTRIAL VIDEO SECTION (55%) -->
       <div class="auth-media-pane" aria-label="Nanvi Industrial Manufacturing Showcase">
-        <video id="authIndustrialVideo" class="auth-loop-video" autoplay loop muted playsinline preload="auto">
-          <source src="/static/media/nanvi-brand-intro.mp4" type="video/mp4" />
+        <video id="authIndustrialVideo" class="auth-loop-video" loop muted playsinline preload="none"
+          data-src="/static/media/nanvi-brand-intro.mp4">
         </video>
         <div class="auth-video-scrim"></div>
 
@@ -1648,13 +1644,16 @@
           </div>
 
           <div class="insp-selected-bar" id="inspRescanQueueBar"
-            style="margin-bottom:8px;background:#faf5ff;border:1px solid #d8b4fe;flex-direction:column;align-items:stretch;gap:8px" hidden>
+            style="margin-bottom:8px;background:#faf5ff;border:1px solid #d8b4fe;flex-direction:column;align-items:stretch;gap:8px"
+            hidden>
             <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;width:100%;justify-content:space-between">
               <div class="row" style="gap:10px;align-items:center;flex-wrap:wrap">
                 <strong style="color:#6b21a8" id="inspRescanQueueCount">Rescan Queue (0)</strong>
                 <div class="seg" data-insp-submode-bar style="margin:0">
-                  <button type="button" class="on" data-submode="draw" title="Click and drag to mark boxes">Draw Box</button>
-                  <button type="button" data-submode="pan" title="Click and drag to move the drawing around">Move</button>
+                  <button type="button" class="on" data-submode="draw" title="Click and drag to mark boxes">Draw
+                    Box</button>
+                  <button type="button" data-submode="pan"
+                    title="Click and drag to move the drawing around">Move</button>
                 </div>
                 <label class="row" style="gap:4px;align-items:center;font-size:12px"
                   title="Skips EasyOCR when RapidOCR and Tesseract already agree — ~3x faster">
@@ -1681,13 +1680,16 @@
           </div>
 
           <div class="insp-selected-bar" id="inspAddBalloonBar"
-            style="margin-bottom:8px;background:#f0fdf4;border:1px solid #86efac;flex-direction:column;align-items:stretch;gap:6px" hidden>
+            style="margin-bottom:8px;background:#f0fdf4;border:1px solid #86efac;flex-direction:column;align-items:stretch;gap:6px"
+            hidden>
             <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;width:100%;justify-content:space-between">
               <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
                 <strong style="color:#166534" id="inspAddBalloonTitle">+ Add Balloons (0):</strong>
                 <div class="seg" data-insp-submode-bar style="margin:0">
-                  <button type="button" class="on" data-submode="draw" title="Click and drag to mark boxes">Draw Box</button>
-                  <button type="button" data-submode="pan" title="Click and drag to move the drawing around">Move</button>
+                  <button type="button" class="on" data-submode="draw" title="Click and drag to mark boxes">Draw
+                    Box</button>
+                  <button type="button" data-submode="pan"
+                    title="Click and drag to move the drawing around">Move</button>
                 </div>
                 <span class="hint" id="inspAddBalloonHint" style="color:#166534;margin:0">Drag boxes around one or more
                   values on the drawing below, review them, then click Confirm &amp; Add All.</span>
@@ -1711,11 +1713,13 @@
                 <span>2D_DRAWING_HUD // BALLOON_LAYER</span>
               </div>
               <div class="hud-zoom-bar" id="inspZoomBar" role="toolbar" aria-label="Drawing zoom controls">
-                <button type="button" class="hud-zbtn" id="inspZoomOutBtn" title="Make drawing smaller">&minus; Out</button>
+                <button type="button" class="hud-zbtn" id="inspZoomOutBtn" title="Make drawing smaller">&minus;
+                  Out</button>
                 <span class="hud-zval" id="inspZoomPctBtn" title="Current zoom size">50%</span>
                 <button type="button" class="hud-zbtn" id="inspZoomInBtn" title="Make drawing bigger">+ In</button>
                 <span class="hud-zsep" aria-hidden="true"></span>
-                <button type="button" class="hud-zbtn hud-ztxt active" id="inspZoomFitBtn" title="See the whole drawing on one screen">Full View</button>
+                <button type="button" class="hud-zbtn hud-ztxt active" id="inspZoomFitBtn"
+                  title="See the whole drawing on one screen">Full View</button>
               </div>
               <div class="cad-hud-tags">
                 <span class="cad-hud-chip">INTERACTIVE OCR</span>
@@ -1727,18 +1731,22 @@
                 <img id="inspReviewImg" alt="Inspection Drawing" />
                 <canvas id="inspImgCanvas"></canvas>
               </div>
-              <div class="insp-value-popup" id="inspValuePopup" role="dialog" aria-label="Selected balloon details" hidden>
+              <div class="insp-value-popup" id="inspValuePopup" role="dialog" aria-label="Selected balloon details"
+                hidden>
                 <div class="ivp-head">
                   <span class="ivp-balloon" id="ivpBalloon">#-</span>
                   <span class="ivp-review" id="ivpReview" hidden>Review</span>
                   <div class="ivp-actions">
-                    <button type="button" class="ivp-icon-btn ivp-jump" id="inspValuePopupJump" title="Open in table to edit" aria-label="Open in table to edit">
-                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <button type="button" class="ivp-icon-btn ivp-jump" id="inspValuePopupJump"
+                      title="Open in table to edit" aria-label="Open in table to edit">
+                      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                        stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                         <path d="M7 17L17 7"></path>
                         <path d="M8 7h9v9"></path>
                       </svg>
                     </button>
-                    <button type="button" class="ivp-icon-btn ivp-close" id="inspValuePopupClose" title="Close (Esc)" aria-label="Close popup">&times;</button>
+                    <button type="button" class="ivp-icon-btn ivp-close" id="inspValuePopupClose" title="Close (Esc)"
+                      aria-label="Close popup">&times;</button>
                   </div>
                 </div>
                 <div class="ivp-value" id="ivpValue">-</div>
@@ -1747,7 +1755,8 @@
             </div>
             <div class="cad-hud-footer">
               <span>DRAWING VIEW</span>
-              <span>Scroll to zoom &middot; Click &amp; drag to move drawing &middot; Click <b>Full View</b> to see everything</span>
+              <span>Scroll to zoom &middot; Click &amp; drag to move drawing &middot; Click <b>Full View</b> to see
+                everything</span>
             </div>
           </div>
 
@@ -2003,7 +2012,8 @@
                     </select>
                   </label>
                   <label class="row" style="gap:6px;font-size:12px;color:var(--txt-secondary);align-items:center"
-                    title="Fresh sequential ballooning ignores old printed balloon numbers so every diagram value is verified cleanly" hidden>
+                    title="Fresh sequential ballooning ignores old printed balloon numbers so every diagram value is verified cleanly"
+                    hidden>
                     <span>Balloons</span>
                     <select id="inspBalloonMode" class="inp sm">
                       <option value="fresh">Fresh sequential (1..N)</option>
@@ -5073,8 +5083,8 @@
     </div>
   </div>
 
-  <script src="/static/drawto3d-ui.js?v=3.1.0"></script>
-  <script type="module" src="/static/app.js?v=3.9.12"></script>
+  <script src="/static/drawto3d-ui.js?v=3.1.1"></script>
+  <script type="module" src="/static/app.js?v=3.9.14"></script>
 </body>
 
 </html>

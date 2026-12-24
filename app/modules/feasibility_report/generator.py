@@ -991,6 +991,11 @@ def sync_egf01_edits_to_project(db: Session, proj: DrawingProject, rows: list[di
         feasibility_service.update_gdt_feasibility_decisions(db, proj, gdt_updates)
 
 
+def _egf01_fingerprint(report: dict[str, Any]) -> str:
+    comparable = {k: v for k, v in report.items() if k != "updated_at"}
+    return json.dumps(comparable, sort_keys=True, ensure_ascii=False, default=str)
+
+
 def get_or_create_egf01(db: Session, proj: DrawingProject, *, refresh: bool = False) -> dict[str, Any]:
     if not refresh:
         with _connect() as conn:
@@ -998,7 +1003,12 @@ def get_or_create_egf01(db: Session, proj: DrawingProject, *, refresh: bool = Fa
             if row:
                 saved = json.loads(row["report_json"])
                 fresh = build_egf01_report(db, proj)
-                merged = _merge_egf01_with_fresh(saved, fresh)
+                merged = _with_summary(_merge_egf01_with_fresh(saved, fresh))
+                if _egf01_fingerprint(merged) == _egf01_fingerprint(saved):
+                    merged["project_id"] = proj.id
+                    if "updated_at" in saved:
+                        merged["updated_at"] = saved["updated_at"]
+                    return merged
                 return save_egf01_report(proj.id, merged)
     report = build_egf01_report(db, proj)
     return save_egf01_report(proj.id, report)

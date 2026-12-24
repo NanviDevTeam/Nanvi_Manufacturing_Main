@@ -6,8 +6,23 @@
 (function () {
   "use strict";
 
-  // 1. Video Background Initialization & Observer
+  // 1. Video Background Initialization & Observer (lazy-loaded only in website mode)
+  let _videosInitialized = false;
+  let _vidObserver = null;
+
+  function pauseWebsiteVideos() {
+    document.querySelectorAll(".site-bg-video").forEach((v) => {
+      try {
+        if (!v.paused) v.pause();
+      } catch {}
+    });
+  }
+
   function initVideoBackgrounds() {
+    if (!document.body.classList.contains("website-mode")) {
+      pauseWebsiteVideos();
+      return;
+    }
     const cfg = window.NANVI_MEDIA_CONFIG || {};
 
     const videoBindings = [
@@ -22,7 +37,7 @@
       vid.dataset.loopBound = "1";
       let jumping = false;
       const restartFromStart = () => {
-        if (jumping) return;
+        if (jumping || !document.body.classList.contains("website-mode")) return;
         jumping = true;
         try {
           vid.currentTime = 0;
@@ -40,12 +55,14 @@
 
     videoBindings.forEach(({ id, data }) => {
       const vid = document.getElementById(id);
-      if (!vid || !data) return;
+      if (!vid) return;
 
-      if (data.poster) vid.poster = data.poster;
+      if (data?.poster && !vid.poster) vid.poster = data.poster;
+      const targetSrc = data?.src || vid.dataset.src || "";
       const curSrc = vid.querySelector("source")?.getAttribute("src") || vid.getAttribute("src") || "";
-      if (data.src && curSrc !== data.src) {
-        vid.innerHTML = `<source src="${data.src}" type="${data.type || 'video/mp4'}"/>`;
+      if (targetSrc && curSrc !== targetSrc) {
+        vid.innerHTML = `<source src="${targetSrc}" type="${data?.type || 'video/mp4'}"/>`;
+        vid.preload = "metadata";
         vid.load();
       }
 
@@ -63,34 +80,38 @@
       }
     });
 
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) {
-        document.querySelectorAll(".site-bg-video").forEach((v) => {
-          if (v.paused && !v.classList.contains("video-fallback-active")) {
-            v.play().catch(() => {});
-          }
-        });
+    if (!_videosInitialized) {
+      _videosInitialized = true;
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && document.body.classList.contains("website-mode")) {
+          document.querySelectorAll(".site-bg-video").forEach((v) => {
+            if (v.paused && !v.classList.contains("video-fallback-active")) {
+              v.play().catch(() => {});
+            }
+          });
+        }
+      });
+
+      // IntersectionObserver to pause offscreen videos (preserves CPU/battery)
+      if ("IntersectionObserver" in window) {
+        _vidObserver = new IntersectionObserver((entries) => {
+          if (!document.body.classList.contains("website-mode")) return;
+          entries.forEach((entry) => {
+            const video = entry.target;
+            if (entry.isIntersecting) {
+              if (video.paused && !video.classList.contains("video-fallback-active")) {
+                video.play().catch(() => {});
+              }
+            } else {
+              if (!video.paused) {
+                video.pause();
+              }
+            }
+          });
+        }, { threshold: 0.15 });
+
+        document.querySelectorAll(".site-bg-video").forEach((v) => _vidObserver.observe(v));
       }
-    });
-
-    // IntersectionObserver to pause offscreen videos (preserves CPU/battery)
-    if ("IntersectionObserver" in window) {
-      const vidObserver = new IntersectionObserver((entries) => {
-        entries.forEach((entry) => {
-          const video = entry.target;
-          if (entry.isIntersecting) {
-            if (video.paused && !video.classList.contains("video-fallback-active")) {
-              video.play().catch(() => {});
-            }
-          } else {
-            if (!video.paused) {
-              video.pause();
-            }
-          }
-        });
-      }, { threshold: 0.15 });
-
-      document.querySelectorAll(".site-bg-video").forEach((v) => vidObserver.observe(v));
     }
   }
 
@@ -245,6 +266,7 @@
         }
         document.body.classList.remove("website-mode");
         document.body.classList.add("auth-mode");
+        pauseWebsiteVideos();
         if (window.setLockedUI) window.setLockedUI();
       } else if (path === "/dashboard") {
         if (!hasAuth) {
@@ -253,11 +275,13 @@
         }
         document.body.classList.remove("website-mode");
         document.body.classList.remove("auth-mode");
+        pauseWebsiteVideos();
         if (window.setUnlockedUI) window.setUnlockedUI();
       } else {
         // Public website mode for /, /platform, /capabilities, /about, /contact, etc.
         document.body.classList.add("website-mode");
         document.body.classList.remove("auth-mode");
+        initVideoBackgrounds();
 
         // Anchor scroll if subpath
         const sectionMap = {
@@ -326,13 +350,11 @@
   // Initialize all components once DOM is ready
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", () => {
-      initVideoBackgrounds();
       initNavigation();
       initModals();
       initRoutingBridge();
     });
   } else {
-    initVideoBackgrounds();
     initNavigation();
     initModals();
     initRoutingBridge();

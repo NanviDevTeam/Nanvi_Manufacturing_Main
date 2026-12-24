@@ -5,7 +5,7 @@ import { initQuotationModule, onExternalQuotationUpdated, switchQuoteView } from
 import { initMetrologyModule, refreshMetrologyWorkspace } from "/static/metrology.js?v=1.3.0";
 import { initUxSuite, nanviConfirm, openPdfPreviewModal, updateBreadcrumbs } from "/static/ux-suite.js";
 import { initAllExcelGrids } from "/static/excel-grid.js?v=2.3.5";
-import { buildDrawTo3DAnnotations, createDrawTo3DMaterial, getStudioEnvMap } from "/static/drawto3d-viewer.js?v=1.0.0";
+import { buildDrawTo3DAnnotations, createDrawTo3DMaterial, getStudioEnvMap } from "/static/drawto3d-viewer.js?v=1.0.1";
 
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
@@ -94,14 +94,46 @@ async function api(path, opts = {}) {
       urlStr.includes("/api/assistant/history") ||
       urlStr.includes("/auth/verify-session") ||
       urlStr.includes("/yolo/health");
+    const isHeavyCall =
+      urlStr.includes("/build3d") ||
+      urlStr.includes("/upload") ||
+      urlStr.includes("/select-region") ||
+      urlStr.includes("/drawto3d/convert") ||
+      urlStr.includes("/drawto3d/manual") ||
+      urlStr.includes("/feature-tree/answers") ||
+      urlStr.includes("/settings") ||
+      urlStr.includes("/feasibility-report/export/") ||
+      urlStr.includes("/download/");
     let clickedBtn = null;
-    if (!isSilentCalc && lastClick.el && (Date.now() - lastClick.ts) < 350 && document.contains(lastClick.el)) {
+    let loadingUnlockTimer = null;
+    const isNavControl = (el) =>
+      !el ||
+      el.matches("[data-step], [data-go], .hub-btn, #stepper button, .substeps button, [data-mfg-tab]");
+    if (
+      !isSilentCalc &&
+      lastClick.el &&
+      !isNavControl(lastClick.el) &&
+      (Date.now() - lastClick.ts) < 350 &&
+      document.contains(lastClick.el)
+    ) {
       clickedBtn = lastClick.el;
       clickedBtn.classList.add("is-loading");
+      // Safety valve: never leave a button unclickable indefinitely if a request stalls.
+      loadingUnlockTimer = setTimeout(() => {
+        if (clickedBtn) clickedBtn.classList.remove("is-loading");
+      }, 12000);
     }
     if (!isSilentCalc) {
       activeRequests += 1;
       setGlobalBusy(true);
+    }
+    let timeoutId = null;
+    const existingSignal = (nextInit && nextInit.signal) || (typeof Request !== "undefined" && input instanceof Request ? input.signal : undefined);
+    if (isApiCall && !existingSignal && typeof AbortController !== "undefined") {
+      const controller = new AbortController();
+      const timeoutMs = isHeavyCall ? 120000 : 45000;
+      timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+      nextInit = { ...(nextInit || {}), signal: controller.signal };
     }
     try {
       const resp = await origFetch(input, nextInit);
@@ -114,6 +146,8 @@ async function api(path, opts = {}) {
       }
       return resp;
     } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+      if (loadingUnlockTimer) clearTimeout(loadingUnlockTimer);
       if (!isSilentCalc) {
         activeRequests = Math.max(0, activeRequests - 1);
         if (activeRequests === 0) setGlobalBusy(false);
@@ -239,7 +273,14 @@ function clearAuthAlert() {
 
 function initAuthVideo() {
   const vid = $("#authIndustrialVideo");
-  if (!vid) return;
+  if (!vid || !document.body.classList.contains("auth-mode")) return;
+  const targetSrc = vid.dataset.src || "";
+  const curSrc = vid.querySelector("source")?.getAttribute("src") || vid.getAttribute("src") || "";
+  if (targetSrc && curSrc !== targetSrc) {
+    vid.innerHTML = `<source src="${targetSrc}" type="video/mp4" />`;
+    vid.preload = "metadata";
+    vid.load();
+  }
   vid.muted = true;
   vid.playsInline = true;
   vid.loop = true;
@@ -248,7 +289,7 @@ function initAuthVideo() {
     vid.dataset.bound = "1";
     let jumping = false;
     const restartAuthVid = () => {
-      if (jumping) return;
+      if (jumping || !document.body.classList.contains("auth-mode")) return;
       jumping = true;
       try {
         vid.currentTime = 0;
@@ -317,6 +358,13 @@ function setUnlockedUI(u) {
   if (!user) return;
   document.body.classList.remove("auth-mode");
   if ($("#authGateway")) $("#authGateway").style.display = "none";
+  try {
+    const authVid = $("#authIndustrialVideo");
+    if (authVid && !authVid.paused) authVid.pause();
+    document.querySelectorAll(".site-bg-video").forEach((v) => {
+      if (!v.paused) v.pause();
+    });
+  } catch { }
   if ($("#stepper")) $("#stepper").hidden = false;
   if ($("#modensisHubs")) {
     $("#modensisHubs").style.opacity = "1";
@@ -1014,7 +1062,17 @@ function go(n) {
     if (n === "admin") initAdminPanel();
   };
   if (typeof hasPendingUniversalSaves === "function" && hasPendingUniversalSaves()) {
-    flushPendingUniversalSaves().finally(runDestination);
+    let navDone = false;
+    const proceed = () => {
+      if (navDone) return;
+      navDone = true;
+      runDestination();
+    };
+    const navTimer = setTimeout(proceed, 3000);
+    flushPendingUniversalSaves().finally(() => {
+      clearTimeout(navTimer);
+      proceed();
+    });
   } else {
     runDestination();
   }
@@ -1411,9 +1469,10 @@ async function applyUserRoiSelection() {
     }
   } catch (e) {
     toast(e.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.innerHTML = "&#9889; Analyze Drawing &amp; Generate 3D Model";
   }
-  btn.disabled = false;
-  btn.innerHTML = "&#9889; Analyze Drawing &amp; Generate 3D Model";
 }
 
 if ($("#goSelectRegionBtn")) {
@@ -2148,7 +2207,7 @@ if ($("#edgesToggle")) {
 
 function applyDrawTo3DLights(matDef) {
   if (!V?.lights) return;
-  const isPlain = !matDef || matDef.plain;
+  const isPlain = Boolean(matDef && matDef.plain);
   V.scene.environment = isPlain ? null : V.studioEnv;
   V.lights.amb.intensity = isPlain ? 0.95 : 0.35;
   V.lights.hemi.intensity = isPlain ? 0.85 : 0.45;
@@ -2252,7 +2311,7 @@ function loadGlbUrlIntoViewer(url, insp3d = null, isCutaway = null) {
   const wantCut = isCutaway !== null ? Boolean(isCutaway) : Boolean($("#sectionCutToggle")?.checked && data?.drawto3d?.cutaway_glb && data?.urls?.cutaway_glb);
   const actualUrl = isCutaway === null && wantCut ? data.urls.cutaway_glb : url;
   const d23 = data?.drawto3d || null;
-  const matDef = (d23?.materials || []).find((mt) => mt.name === d23?.appearance) || null;
+  const matDef = (d23?.materials || []).find((mt) => mt.name === (d23?.appearance || "Polished steel")) || null;
   const edgesOn = $("#edgesToggle") ? Boolean($("#edgesToggle").checked) : true;
   const dimsOn = $("#dimToggle") ? Boolean($("#dimToggle").checked) : true;
   const wireOn = Boolean($("#wire")?.checked);
@@ -2550,7 +2609,9 @@ async function saveInspectionFeatureEdits() {
   });
   if (invalid || !answers.length) return;
   const button = $("#inspRebuildFeaturesBtn");
+  const prevLabel = button ? button.textContent : "";
   if (button) { button.disabled = true; button.textContent = "Rebuilding…"; }
+  let rebuildOk = false;
   try {
     const response = await fetch(`/api/inspection/projects/${p.id}/feature-tree/answers`, {
       method: "POST",
@@ -2559,6 +2620,7 @@ async function saveInspectionFeatureEdits() {
     });
     if (!response.ok) throw new Error(await response.text());
     const data = await response.json();
+    rebuildOk = true;
     insp3dState.projectId = p.id;
     renderInspection3dPanel(data);
     updateMeas3dBanner(data);
@@ -2571,7 +2633,11 @@ async function saveInspectionFeatureEdits() {
   } catch (error) {
     toast("Could not rebuild the edited CAD model: " + (error.message || error), true);
   } finally {
-    if (button) { button.disabled = false; button.hidden = true; }
+    if (button) {
+      button.disabled = false;
+      button.textContent = prevLabel || "Rebuild CAD Model";
+      if (rebuildOk) button.hidden = true;
+    }
   }
 }
 if ($("#inspRebuildFeaturesBtn")) $("#inspRebuildFeaturesBtn").onclick = saveInspectionFeatureEdits;
